@@ -21,7 +21,7 @@ dependencies = [
     # missing module.
     "eth-utils>=4.0",
     "pynacl>=1.5",
-    "sentry-sdk>=2.0",
+    "sentry-sdk>=2.0,<3",
 ]
 
 [project.scripts]
