@@ -23,7 +23,7 @@ from eth_account import Account
 from eth_utils import keccak
 
 from vorqd import opsig
-from vorqd._crypto import SESSION_TYPES, WalletSigner, vorq_domain
+from vorqd._crypto import WalletSigner
 from vorqd.escrow import RELEASE_TYPES, release_domain
 from vorqd.money import format_usd
 from vorqd.opsig import OpSigner
@@ -42,8 +42,8 @@ OP_CASES = [
     "request-capacity",
 ]
 ASK_CASES = ["ask-snapshot", "ask-snapshot-empty"]
-#: Every case this repo signs, including the two artifacts no contract verifies.
-SIGNED_CASES = OP_CASES + ASK_CASES + ["release", "session"]
+#: Every case this repo signs, including the one artifact no contract verifies.
+SIGNED_CASES = OP_CASES + ASK_CASES + ["release"]
 
 
 #: The payment token's decimals: the vectors' rates are atomic at USDC's six.
@@ -95,10 +95,6 @@ def test_the_release_type_table_matches_the_vector() -> None:
     assert RELEASE_TYPES == local_types("release")
 
 
-def test_the_session_type_table_matches_the_vector() -> None:
-    assert SESSION_TYPES == local_types("session")
-
-
 def test_no_op_type_carries_a_cid() -> None:
     """``Settle`` attests the usage and nothing about which bytes produced it."""
     for members in opsig.OP_TYPES.values():
@@ -146,16 +142,6 @@ def test_domain_is_the_one_the_vector_records(name: str) -> None:
 
 def test_the_release_domain_is_the_one_the_vector_records() -> None:
     assert release_domain(VECTORS["chain_id"]) == CASES["release"]["typed_data"]["domain"]
-
-
-def test_the_session_domain_is_the_one_the_vector_records() -> None:
-    """Bound to the deployment's chain, like every other artifact, because a
-    browser wallet only signs a domain on the chain it is switched to. Version
-    "1" and no verifyingContract keep it out of every contract's namespace."""
-    domain = CASES["session"]["typed_data"]["domain"]
-    assert vorq_domain(VECTORS["chain_id"]) == domain
-    assert domain["chainId"] == VECTORS["chain_id"]
-    assert "verifyingContract" not in domain
 
 
 # --------------------------------------------------------------------------- #
@@ -300,13 +286,12 @@ def test_the_three_domains_differ_at_all() -> None:
         assert opsig.domain_for(primary, ctx)["verifyingContract"] == expected
 
 
-def test_the_off_chain_domains_name_no_contract() -> None:
-    """Release and VorqSession have no verifying contract at all — three domain
-    members, not four — and the file says so with a null separator rather than a
-    zero word a consumer might compare against."""
-    for key in ("escrow", "session"):
-        assert DOMAINS[key]["separator"] is None
-        assert "verifyingContract" not in DOMAINS[key]["domain"]
+def test_the_off_chain_domain_names_no_contract() -> None:
+    """Release has no verifying contract at all — three domain members, not
+    four — and the file says so with a null separator rather than a zero word a
+    consumer might compare against."""
+    assert DOMAINS["escrow"]["separator"] is None
+    assert "verifyingContract" not in DOMAINS["escrow"]["domain"]
 
 
 def test_the_domain_is_never_a_parameter() -> None:

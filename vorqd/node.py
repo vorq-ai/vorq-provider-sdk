@@ -13,12 +13,14 @@ door: it answers a refusal vocabulary of its own, it never touches a
 transaction, and putting it on this object is how the two mechanisms got
 conflated once already. It belongs to the escrow seam.
 
-The session is a **transport gate and nothing else**. It is attached to the two
-doors the node gates — ``POST /evm/ops`` and ``PUT /evm/asks`` — and to nothing
-else, because nothing else is gated: the job book, the provider directory, the
-catalog, the allowlist, the chain context and the advisory claim simulate are
-all public reads. Authority over an op is the op's own signature, which the node
-recovers and the contract re-checks; a session never stands in for it.
+The sign-in (the x402 ``SIGN-IN-WITH-X`` header, :mod:`vorqd.siwx`) is a
+**transport gate and nothing else**. It is attached to the doors the node gates
+— ``POST /evm/ops``, ``POST /v1/files``, ``PUT /evm/asks`` and the provider poll
+(``GET /evm/jobs`` with ``free``) — and to nothing else, because nothing else is
+gated: the public job book, the provider directory, the catalog, the allowlist,
+the chain context and the advisory claim simulate are all public reads.
+Authority over an op is the op's own signature, which the node recovers and the
+contract re-checks; a sign-in never stands in for it.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from .coordinator import CoordinatorClient
 from .errors import (
     CatalogUnresolved,
     ChainConflict,
+    NotRegisteredError,
     OpRefused,
     OpRejected,
     UnknownModel,
@@ -42,6 +45,7 @@ from .errors import (
 )
 from .limits import window_seconds
 from .money import format_usd, parse_usd
+from .siwx import SIWX_HEADER
 from .types import ChainContext, EvmJob
 
 log = logging.getLogger("vorqd")
@@ -260,14 +264,14 @@ class NodeClient:
         api_url: str,
         signer: Signer,
         *,
-        session: CoordinatorClient | None = None,
+        coordinator: CoordinatorClient | None = None,
         models: ModelResolver | None = None,
     ) -> None:
         self._http = http
         self._api_url = api_url.rstrip("/")
-        # One session per wallet, shared if the caller already has one: a second
-        # handshake for the same key would mint a second token for no reason.
-        self._session = session if session is not None else CoordinatorClient(http, self._api_url, signer)
+        # One sign-in per wallet, shared if the caller already has one, so the
+        # cached header and the provider id are the same object's everywhere.
+        self._coord = coordinator if coordinator is not None else CoordinatorClient(http, self._api_url, signer)
         self._models = models
         self._chain: ChainContext | None = None
         # Served by `GET /evm/chain` and deliberately not a `ChainContext`
@@ -284,17 +288,17 @@ class NodeClient:
     # -- wiring ------------------------------------------------------------ #
 
     @property
-    def session(self) -> CoordinatorClient:
-        return self._session
+    def coordinator(self) -> CoordinatorClient:
+        return self._coord
 
     @property
     def provider_id(self) -> int | None:
-        """This wallet's provider id, learned from ``POST /auth/session``."""
-        return self._session.provider_id
+        """This wallet's provider id, read at startup by operator address."""
+        return self._coord.provider_id
 
     @property
     def address(self) -> str:
-        return self._session.address
+        return self._coord.address
 
     @property
     def models(self) -> ModelResolver | None:
@@ -317,24 +321,24 @@ class NodeClient:
     # -- transport --------------------------------------------------------- #
 
     async def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {await self._session.token()}"}
+        return {SIWX_HEADER: await self._coord.header()}
 
     async def _authed(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        """A session-gated request, re-handshaking **once** on a 401.
+        """A gated request, re-signing the header **once** on a 401.
 
-        A 401 means the session was revoked out from under us — wallet rotation,
-        node restart — so the cached token is stale though not yet expired. Drop
-        it and retry once; a second 401 propagates.
+        A 401 means the coordinator refused a header this daemon still holds as
+        live — a clock step, a coordinator restarted with other rules — so drop
+        it and retry once with a fresh one; a second 401 propagates.
         """
         url = f"{self._api_url}{path}"
         resp = await self._http.request(method, url, headers=await self._headers(), **kwargs)
         if resp.status_code == 401:
-            self._session.invalidate()
+            self._coord.invalidate()
             resp = await self._http.request(method, url, headers=await self._headers(), **kwargs)
         return resp
 
     async def _read(self, path: str, **kwargs: Any) -> dict:
-        """A public read. No session: none of these doors is gated."""
+        """A public read. No sign-in: none of these doors is gated."""
         resp = await self._http.get(f"{self._api_url}{path}", **kwargs)
         resp.raise_for_status()
         return resp.json()
@@ -459,13 +463,15 @@ class NodeClient:
         """The open book for one model, narrowed to what this daemon can act on.
 
         With ``free`` this is the sweep's poll: ``GET /evm/jobs?state=Open&model=…&free=N``
-        under the session. The coordinator leases this provider the oldest open
+        under the sign-in. The coordinator leases this provider the oldest open
         rows that clear the filters — at most ``free``, the slots the daemon can
         start now, counting what it already holds — and answers only those.
         Nobody else is handed them until the lease lapses. The same call is the
         daemon's heartbeat: ``free`` goes on record as its presence, and a
         daemon that stops polling stops being named on a challenge. The node
-        resolves the caller from the token, so no provider id is ever sent.
+        resolves the caller from the header on every request, so no provider id
+        is ever sent, and answers ``403 not_registered`` — raised as
+        :class:`NotRegisteredError` — when the wallet is no provider's operator.
 
         Without ``free`` it is the public book, as anyone reads it.
 
@@ -491,6 +497,11 @@ class NodeClient:
         if free is None:
             return self._jobs(await self._read("/evm/jobs", params=params), decimals)
         resp = await self._authed("GET", "/evm/jobs", params=params)
+        if resp.status_code == 403 and _code(resp) == "not_registered":
+            raise NotRegisteredError(
+                f"the coordinator refused the poll: {self.address} is not a registered provider "
+                f"({_message(resp)})"
+            )
         resp.raise_for_status()
         return self._jobs(resp.json(), decimals)
 
@@ -652,6 +663,13 @@ def _opt_int(value: str | int | None) -> int | None:
 
 def _opt_usd(value: str | None, decimals: int) -> int | None:
     return None if value is None else parse_usd(value, decimals)
+
+
+def _code(resp: httpx.Response) -> str | None:
+    try:
+        return resp.json().get("error", {}).get("code")
+    except ValueError:
+        return None
 
 
 def _message(resp: httpx.Response) -> str:

@@ -34,6 +34,7 @@ from vorqd.errors import (
     BackendUnfunded,
     ChainConflict,
     ConfigError,
+    NotRegisteredError,
     OpRefused,
     OpRejected,
     UploadInvalid,
@@ -59,7 +60,7 @@ class Clock:
         self.t += dt
 
 
-PROVIDER_ID = 7   # admin-issued; ambient from the session
+PROVIDER_ID = 7   # admin-issued; read by operator address at startup
 MODEL = "deepseek-ai/deepseek-v4-pro:fp8"
 
 #: An embedding model, because it is the modality where a client-declared
@@ -329,16 +330,28 @@ class FakeNode:
 
 
 class FakeCoord:
-    """The coordinator seam the daemon actually uses: a session, nothing more.
+    """The coordinator seam the daemon actually uses: a sign-in and the provider
+    id read, nothing more.
 
     It carries no file surface, so any attempt to route job bytes through it
-    fails the test that tried.
+    fails the test that tried. ``unregistered_reads`` is how many provider id
+    reads list no provider before one does.
     """
 
     provider_id = PROVIDER_ID
 
-    async def token(self):
-        return "vorq_sess_test"
+    def __init__(self, unregistered_reads: int = 0):
+        self.unregistered_reads = unregistered_reads
+        self.reads = 0
+
+    async def load_provider_id(self):
+        self.reads += 1
+        if self.reads <= self.unregistered_reads:
+            raise NotRegisteredError("operator 0xab is not a registered provider")
+        return self.provider_id
+
+    async def header(self):  # pragma: no cover
+        return "c2lnbmVkLWlu"
 
     def invalidate(self):  # pragma: no cover
         pass
@@ -1751,6 +1764,42 @@ async def test_startup_requests_capacity_and_publishes_asks():
     assert chain.published == ["deepseek-ai/deepseek-v4-pro:fp8"]
 
 
+async def test_startup_waits_until_the_directory_lists_this_operator(monkeypatch):
+    """The provider id is read by operator address. Until the registration is on
+    chain and indexed the read lists nothing, and startup waits it out rather
+    than serving under no id."""
+    clock = Clock()
+    chain = FakeNode([], clock, provider_rec=_on_record())
+    config = make_config([text_model()])
+    coord = FakeCoord(unregistered_reads=2)
+    sched = Scheduler(config, chain, coord, {m.model: FakeDriver() for m in config.models},
+                      FakeMetrics(), clock=clock, blobs=BlobResolver([SOURCE]))
+    slept: list[float] = []
+
+    async def no_sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr("vorqd.scheduler.asyncio.sleep", no_sleep)
+    await sched.startup()
+    assert coord.reads == 3
+    assert slept == [config.provider.poll_interval_s] * 2
+    assert chain.capacity_requested == 4  # and then boots as usual
+
+
+async def test_a_poll_refused_as_not_registered_stops_the_sweep():
+    """A wallet deregistered under a running daemon is refused at the poll. That
+    is no transport fault to retry next sweep: it propagates, loudly."""
+    clock = Clock()
+
+    class Deregistered(FakeNode):
+        async def list_open_jobs(self, model_id, **kwargs):
+            raise NotRegisteredError("the coordinator refused the poll")
+
+    sched = make_scheduler(make_config([text_model()]), Deregistered([], clock), FakeDriver(), clock)
+    with pytest.raises(NotRegisteredError):
+        await sched.run_once()
+
+
 async def test_startup_binds_the_catalog_before_the_first_poll():
     """Q15: nothing in a sweep can be spelled without it.
 
@@ -2645,7 +2694,6 @@ async def test_a_settle_that_answers_without_a_cid_is_a_warning_not_a_failure(ca
 @pytest.mark.parametrize("status, path, reason", [
     (413, "/evm/ops", "settle_result_too_large"),  # past the node's blob ceiling
     (500, "/evm/ops", "settle_http_500"),          # anything else the op door refuses
-    (500, "/auth/nonce", "session_http_500"),      # the session broke; the settle never went
 ])
 async def test_a_refused_settle_is_reported_rather_than_left_to_expire(status, path, reason):
     # A transport refusal is not the chain's verdict: it leaves a claimed job the
@@ -2658,8 +2706,6 @@ async def test_a_refused_settle_is_reported_rather_than_left_to_expire(status, p
         async def push_op(self, op, payload, signature):
             if op != "settle":
                 return await super().push_op(op, payload, signature)
-            # `path` is the surface that actually refused: a settle needs a session,
-            # so a handshake failure surfaces here without the settle being sent.
             req = httpx.Request("POST", f"http://x{path}")
             raise httpx.HTTPStatusError("refused", request=req,
                                         response=httpx.Response(status, request=req))

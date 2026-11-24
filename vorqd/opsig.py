@@ -75,9 +75,9 @@ DOMAIN_NAMES: dict[str, str] = {
     "ask_registry": "VORQ Asks",
 }
 
-#: Version **2**, and not the ``1`` of the session handshake: the handshake is an
-#: off-chain auth artifact and lives in a namespace the chain will never accept,
-#: so a captured login can never be replayed as an op.
+#: Version **2**, distinct from the off-chain escrow domain's ``1``. A sign-in
+#: is EIP-191 text, not typed data, so a captured login can never be replayed
+#: as an op.
 DOMAIN_VERSION = "2"
 
 #: The five op types, member for member as the contracts' typehash strings spell

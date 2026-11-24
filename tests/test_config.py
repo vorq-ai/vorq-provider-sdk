@@ -25,7 +25,7 @@ def write(tmp_path: Path, text: str) -> Path:
 def test_loads_preset_example(monkeypatch):
     monkeypatch.setenv("VORQ_BOX_KEY", "bb" * 32)
     cfg = load_config(EXAMPLES / "vllm.yaml")
-    # The daemon's id is admin-issued and discovered at handshake, never configured:
+    # The daemon's id is admin-issued and read at startup by operator address, never configured:
     # a `provider.id` key in the YAML (the example still carries one) is ignored.
     assert not hasattr(cfg.provider, "id")
     assert cfg.provider.wallet_key is None  # omitted -> generated under the hood

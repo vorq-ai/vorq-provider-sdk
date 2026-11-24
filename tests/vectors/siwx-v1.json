@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "description": "SIGN-IN-WITH-X: base64 of the compact UTF-8 JSON `header_json` (keys in `key_order`, `statement` only when present). `message` is the EIP-4361 text rebuilt from `payload`, signed with EIP-191 personal_sign by `private_key`.",
+  "private_key": "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+  "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "key_order": [
+    "domain",
+    "address",
+    "uri",
+    "version",
+    "chainId",
+    "type",
+    "nonce",
+    "issuedAt",
+    "expirationTime",
+    "statement",
+    "signature"
+  ],
+  "max_lifetime_seconds": 3600,
+  "cases": [
+    {
+      "name": "api-host",
+      "note": "A key signer: the API host as domain, a 5-minute header, no statement.",
+      "payload": {
+        "domain": "api.vorq.co",
+        "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+        "uri": "https://api.vorq.co",
+        "version": "1",
+        "chainId": "eip155:8453",
+        "type": "eip191",
+        "nonce": "a1b2c3d4e5f60718",
+        "issuedAt": "2026-11-24T12:00:00.000Z",
+        "expirationTime": "2026-11-24T12:05:00.000Z",
+        "signature": "0x74a059bd6a5228edbe5193eed0de315dfc51268a4c6222ce7a0dcbfd048e488c12c8d9967ad29a68511124d9010bb9d8b36745eebbc8600c8bb022ec4e24e6e51b"
+      },
+      "message": "api.vorq.co wants you to sign in with your Ethereum account:\n0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\n\n\nURI: https://api.vorq.co\nVersion: 1\nChain ID: 8453\nNonce: a1b2c3d4e5f60718\nIssued At: 2026-11-24T12:00:00.000Z\nExpiration Time: 2026-11-24T12:05:00.000Z",
+      "signature": "0x74a059bd6a5228edbe5193eed0de315dfc51268a4c6222ce7a0dcbfd048e488c12c8d9967ad29a68511124d9010bb9d8b36745eebbc8600c8bb022ec4e24e6e51b",
+      "header_json": "{\"domain\":\"api.vorq.co\",\"address\":\"0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"uri\":\"https://api.vorq.co\",\"version\":\"1\",\"chainId\":\"eip155:8453\",\"type\":\"eip191\",\"nonce\":\"a1b2c3d4e5f60718\",\"issuedAt\":\"2026-11-24T12:00:00.000Z\",\"expirationTime\":\"2026-11-24T12:05:00.000Z\",\"signature\":\"0x74a059bd6a5228edbe5193eed0de315dfc51268a4c6222ce7a0dcbfd048e488c12c8d9967ad29a68511124d9010bb9d8b36745eebbc8600c8bb022ec4e24e6e51b\"}",
+      "header": "eyJkb21haW4iOiJhcGkudm9ycS5jbyIsImFkZHJlc3MiOiIweGYzOUZkNmU1MWFhZDg4RjZGNGNlNmFCODgyNzI3OWNmZkZiOTIyNjYiLCJ1cmkiOiJodHRwczovL2FwaS52b3JxLmNvIiwidmVyc2lvbiI6IjEiLCJjaGFpbklkIjoiZWlwMTU1Ojg0NTMiLCJ0eXBlIjoiZWlwMTkxIiwibm9uY2UiOiJhMWIyYzNkNGU1ZjYwNzE4IiwiaXNzdWVkQXQiOiIyMDI2LTExLTI0VDEyOjAwOjAwLjAwMFoiLCJleHBpcmF0aW9uVGltZSI6IjIwMjYtMTEtMjRUMTI6MDU6MDAuMDAwWiIsInNpZ25hdHVyZSI6IjB4NzRhMDU5YmQ2YTUyMjhlZGJlNTE5M2VlZDBkZTMxNWRmYzUxMjY4YTRjNjIyMmNlN2EwZGNiZmQwNDhlNDg4YzEyYzhkOTk2N2FkMjlhNjg1MTExMjRkOTAxMGJiOWQ4YjM2NzQ1ZWViYmM4NjAwYzhiYjAyMmVjNGUyNGU2ZTUxYiJ9"
+    },
+    {
+      "name": "private-host-with-port",
+      "note": "A provider calling the private host: a port in domain and uri.",
+      "payload": {
+        "domain": "coordinator.railway.internal:8402",
+        "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+        "uri": "http://coordinator.railway.internal:8402",
+        "version": "1",
+        "chainId": "eip155:8453",
+        "type": "eip191",
+        "nonce": "Zz09Yy18Xx27Ww36",
+        "issuedAt": "2026-11-24T12:00:00.000Z",
+        "expirationTime": "2026-11-24T12:05:00.000Z",
+        "signature": "0x4540ed3feac75e6937269fd1c743410831c6db0a9494fdf8e2ddcf1c3597e6341a72c9ab75cd8333184b5459431f0945104d44c63a044f4064642976a7c8474f1b"
+      },
+      "message": "coordinator.railway.internal:8402 wants you to sign in with your Ethereum account:\n0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\n\n\nURI: http://coordinator.railway.internal:8402\nVersion: 1\nChain ID: 8453\nNonce: Zz09Yy18Xx27Ww36\nIssued At: 2026-11-24T12:00:00.000Z\nExpiration Time: 2026-11-24T12:05:00.000Z",
+      "signature": "0x4540ed3feac75e6937269fd1c743410831c6db0a9494fdf8e2ddcf1c3597e6341a72c9ab75cd8333184b5459431f0945104d44c63a044f4064642976a7c8474f1b",
+      "header_json": "{\"domain\":\"coordinator.railway.internal:8402\",\"address\":\"0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"uri\":\"http://coordinator.railway.internal:8402\",\"version\":\"1\",\"chainId\":\"eip155:8453\",\"type\":\"eip191\",\"nonce\":\"Zz09Yy18Xx27Ww36\",\"issuedAt\":\"2026-11-24T12:00:00.000Z\",\"expirationTime\":\"2026-11-24T12:05:00.000Z\",\"signature\":\"0x4540ed3feac75e6937269fd1c743410831c6db0a9494fdf8e2ddcf1c3597e6341a72c9ab75cd8333184b5459431f0945104d44c63a044f4064642976a7c8474f1b\"}",
+      "header": "eyJkb21haW4iOiJjb29yZGluYXRvci5yYWlsd2F5LmludGVybmFsOjg0MDIiLCJhZGRyZXNzIjoiMHhmMzlGZDZlNTFhYWQ4OEY2RjRjZTZhQjg4MjcyNzljZmZGYjkyMjY2IiwidXJpIjoiaHR0cDovL2Nvb3JkaW5hdG9yLnJhaWx3YXkuaW50ZXJuYWw6ODQwMiIsInZlcnNpb24iOiIxIiwiY2hhaW5JZCI6ImVpcDE1NTo4NDUzIiwidHlwZSI6ImVpcDE5MSIsIm5vbmNlIjoiWnowOVl5MThYeDI3V3czNiIsImlzc3VlZEF0IjoiMjAyNi0xMS0yNFQxMjowMDowMC4wMDBaIiwiZXhwaXJhdGlvblRpbWUiOiIyMDI2LTExLTI0VDEyOjA1OjAwLjAwMFoiLCJzaWduYXR1cmUiOiIweDQ1NDBlZDNmZWFjNzVlNjkzNzI2OWZkMWM3NDM0MTA4MzFjNmRiMGE5NDk0ZmRmOGUyZGRjZjFjMzU5N2U2MzQxYTcyYzlhYjc1Y2Q4MzMzMTg0YjU0NTk0MzFmMDk0NTEwNGQ0NGM2M2EwNDRmNDA2NDY0Mjk3NmE3Yzg0NzRmMWIifQ=="
+    },
+    {
+      "name": "browser-with-statement",
+      "note": "The browser signer: the page origin, a statement, the full 1 h lifetime.",
+      "payload": {
+        "domain": "vorq.co",
+        "address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+        "uri": "https://vorq.co",
+        "version": "1",
+        "chainId": "eip155:8453",
+        "type": "eip191",
+        "nonce": "0f1e2d3c4b5a6978",
+        "issuedAt": "2026-11-24T12:00:00.000Z",
+        "expirationTime": "2026-11-24T13:00:00.000Z",
+        "statement": "Sign in to VORQ.",
+        "signature": "0x6bbfc5c782c11b6d29166ceb3bde322f3d20485bc907555ff9aaac9bb3ce0ca82e0ab3c311880969d79864cbaab0752dae2feb95a3a6420faa04685119454c4a1c"
+      },
+      "message": "vorq.co wants you to sign in with your Ethereum account:\n0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\n\nSign in to VORQ.\n\nURI: https://vorq.co\nVersion: 1\nChain ID: 8453\nNonce: 0f1e2d3c4b5a6978\nIssued At: 2026-11-24T12:00:00.000Z\nExpiration Time: 2026-11-24T13:00:00.000Z",
+      "signature": "0x6bbfc5c782c11b6d29166ceb3bde322f3d20485bc907555ff9aaac9bb3ce0ca82e0ab3c311880969d79864cbaab0752dae2feb95a3a6420faa04685119454c4a1c",
+      "header_json": "{\"domain\":\"vorq.co\",\"address\":\"0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266\",\"uri\":\"https://vorq.co\",\"version\":\"1\",\"chainId\":\"eip155:8453\",\"type\":\"eip191\",\"nonce\":\"0f1e2d3c4b5a6978\",\"issuedAt\":\"2026-11-24T12:00:00.000Z\",\"expirationTime\":\"2026-11-24T13:00:00.000Z\",\"statement\":\"Sign in to VORQ.\",\"signature\":\"0x6bbfc5c782c11b6d29166ceb3bde322f3d20485bc907555ff9aaac9bb3ce0ca82e0ab3c311880969d79864cbaab0752dae2feb95a3a6420faa04685119454c4a1c\"}",
+      "header": "eyJkb21haW4iOiJ2b3JxLmNvIiwiYWRkcmVzcyI6IjB4ZjM5RmQ2ZTUxYWFkODhGNkY0Y2U2YUI4ODI3Mjc5Y2ZmRmI5MjI2NiIsInVyaSI6Imh0dHBzOi8vdm9ycS5jbyIsInZlcnNpb24iOiIxIiwiY2hhaW5JZCI6ImVpcDE1NTo4NDUzIiwidHlwZSI6ImVpcDE5MSIsIm5vbmNlIjoiMGYxZTJkM2M0YjVhNjk3OCIsImlzc3VlZEF0IjoiMjAyNi0xMS0yNFQxMjowMDowMC4wMDBaIiwiZXhwaXJhdGlvblRpbWUiOiIyMDI2LTExLTI0VDEzOjAwOjAwLjAwMFoiLCJzdGF0ZW1lbnQiOiJTaWduIGluIHRvIFZPUlEuIiwic2lnbmF0dXJlIjoiMHg2YmJmYzVjNzgyYzExYjZkMjkxNjZjZWIzYmRlMzIyZjNkMjA0ODViYzkwNzU1NWZmOWFhYWM5YmIzY2UwY2E4MmUwYWIzYzMxMTg4MDk2OWQ3OTg2NGNiYWFiMDc1MmRhZTJmZWI5NWEzYTY0MjBmYWEwNDY4NTExOTQ1NGM0YTFjIn0="
+    }
+  ]
+}

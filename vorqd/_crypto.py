@@ -1,16 +1,14 @@
-"""Session signing.
+"""Wallet signing.
 
-The daemon's identity on the network is its wallet address; it proves control of
-the wallet by signing the coordinator's nonce as an **EIP-712** ``VorqSession``
-message. Only the signature and the address travel — the wallet key never leaves
-the process.
+The daemon's identity on the network is its wallet address. It signs in to the
+coordinator with an EIP-191 ``personal_sign`` over an EIP-4361 message (the x402
+Sign-In-With-X header, :mod:`vorqd.siwx`) and signs its ops, asks and key
+releases as EIP-712 typed data. Only signatures and the address travel — the
+wallet key never leaves the process.
 
-``WalletSigner`` holds a secp256k1 wallet key and produces the signature a
-coordinator verifies against exactly the ``domain`` / ``types`` / message shapes
-defined below. The wallet key is **required** — it is the daemon's payable
-identity — and is read from ``$VORQ_WALLET_KEY`` (or passed explicitly); the
-daemon refuses to start without it. Only the session credential is derived under
-the hood: the ``vorq_sess_…`` token is minted by signing the coordinator's nonce.
+The wallet key is **required** — it is the daemon's payable identity — and is
+read from ``$VORQ_WALLET_KEY`` (or passed explicitly); the daemon refuses to
+start without it.
 """
 
 from __future__ import annotations
@@ -19,40 +17,10 @@ import os
 from typing import Any, Protocol, runtime_checkable
 
 from eth_account import Account
+from eth_account.messages import encode_defunct
 from nacl.encoding import HexEncoder
 from nacl.public import PrivateKey, PublicKey, SealedBox
 from nacl.secret import SecretBox
-
-# -- canonical EIP-712 contract -------------------------------------------------
-#
-# Single source of truth for what a coordinator verifies for a session handshake.
-# Must match the client SDK's VorqSession definition exactly.
-
-DOMAIN_NAME = "VORQ Session"
-DOMAIN_VERSION = "1"
-
-#: The session handshake's chain id is the deployment's, announced by ``GET
-#: /auth/nonce`` as ``chain_id``. It used to be pinned at 1: a browser wallet
-#: refuses to sign a typed-data domain whose chain is not the one it is on, so
-#: the pin locked every real wallet out, and every SDK moved together.
-
-SESSION_TYPES: dict[str, list[dict[str, str]]] = {
-    "VorqSession": [
-        {"name": "address", "type": "address"},
-        {"name": "nonce", "type": "string"},
-    ]
-}
-
-
-def vorq_domain(chain_id: int) -> dict[str, Any]:
-    """The off-chain VORQ domain — the session handshake's, and no contract's.
-
-    ``chain_id`` is the deployment's, which ``GET /auth/nonce`` announces as
-    ``chain_id``. Version ``1`` against the on-chain artifacts' ``2``, with no
-    ``verifyingContract`` at all, keeps a login in a namespace the chain will
-    never accept.
-    """
-    return {"name": DOMAIN_NAME, "version": DOMAIN_VERSION, "chainId": int(chain_id)}
 
 
 def _to_0x_hex(value: bytes) -> str:
@@ -68,18 +36,18 @@ def _to_0x_hex(value: bytes) -> str:
 
 @runtime_checkable
 class Signer(Protocol):
-    """Holds the wallet key; signs session nonces locally."""
+    """Holds the wallet key; signs locally."""
 
     address: str
 
-    def sign_nonce(self, nonce: str, chain_id: int) -> str: ...
+    def sign_message(self, text: str) -> str: ...
 
 
 # -- implementation -------------------------------------------------------------
 
 
 class WalletSigner:
-    """EIP-712 session signer backed by a secp256k1 wallet key.
+    """Signer backed by a secp256k1 wallet key.
 
     The key is taken from ``private_key`` or, failing that, the ``key_env``
     environment variable — so production keeps the secret out of source. It is
@@ -105,12 +73,13 @@ class WalletSigner:
         """Create a signer over a freshly generated wallet (tests, ephemeral use)."""
         return cls(Account.create().key.hex())
 
-    def sign_nonce(self, nonce: str, chain_id: int) -> str:
-        """Sign a session-handshake nonce under the deployment's chain; returns a 0x EIP-712 signature."""
-        message = {"address": self.address, "nonce": nonce}
-        signed = Account.sign_typed_data(
-            self._account.key, vorq_domain(chain_id), SESSION_TYPES, message
-        )
+    def sign_message(self, text: str) -> str:
+        """EIP-191 ``personal_sign`` over ``text``; returns a 0x signature.
+
+        The sign-in's door: the coordinator recovers the address from it on
+        every gated request.
+        """
+        signed = Account.sign_message(encode_defunct(text=text), self._account.key)
         return _to_0x_hex(signed.signature)
 
     def sign_typed_data(
@@ -118,7 +87,7 @@ class WalletSigner:
     ) -> str:
         """Sign an arbitrary EIP-712 message; returns a 0x signature.
 
-        The one door the wallet key opens besides the session handshake. It is
+        The one door the wallet key opens besides the sign-in. It is
         deliberately generic and deliberately dumb: it chooses no domain and
         knows no op. :mod:`vorqd.opsig` owns which domain each op belongs to,
         because that choice is the one a wrong answer to fails silently — a

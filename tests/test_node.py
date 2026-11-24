@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import base64
 import inspect
+import json
 from dataclasses import fields
 
 import httpx
 import pytest
+from eth_account import Account
+from eth_account.messages import encode_defunct
 
 from tests.conftest import json_response, mock_transport, req_form, req_json
 from vorqd._crypto import WalletSigner
@@ -20,6 +23,7 @@ from vorqd.config import BackendConfig, ModelConfig, ProviderConfig, SlaRate, Vo
 from vorqd.errors import (
     CatalogUnresolved,
     ChainConflict,
+    NotRegisteredError,
     OpRefused,
     OpRejected,
     UnknownModel,
@@ -34,6 +38,7 @@ from vorqd.node import (
 )
 from vorqd.cli import HTTP_TIMEOUT
 from vorqd.money import format_usd
+from vorqd.siwx import sign_in_message
 from vorqd.types import (
     ChainContext,
     ENVELOPE_RESERVE_BYTES,
@@ -144,17 +149,9 @@ class Node:
     def __init__(self, routes: dict[str, object]) -> None:
         self.routes = routes
         self.requests: list[httpx.Request] = []
-        self.sessions = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path == "/auth/nonce":
-            return json_response(200, {"nonce": "n-1", "chain_id": 84532})
-        if path == "/auth/session":
-            self.sessions += 1
-            return json_response(
-                200, {"token": f"vorq_sess_{self.sessions}", "expires_at": 4e9, "provider_id": 1}
-            )
         if path == "/evm/chain" and "GET /evm/chain" not in self.routes:
             # The job doors read `decimals` off it; unrecorded unless a test routes it.
             return json_response(200, CHAIN_BODY)
@@ -171,6 +168,18 @@ class Node:
     @property
     def last(self) -> httpx.Request:
         return self.requests[-1]
+
+
+def signed_in(request: httpx.Request) -> str:
+    """The request's ``SIGN-IN-WITH-X`` header, after checking it signs this API's host."""
+    header = request.headers["sign-in-with-x"]
+    fields = json.loads(base64.b64decode(header))
+    assert (fields["domain"], fields["uri"]) == ("node.test", API)
+    assert fields["chainId"] == f"eip155:{CHAIN_BODY['chain_id']}"
+    recovered = Account.recover_message(encode_defunct(text=sign_in_message(fields)),
+                                        signature=fields["signature"])
+    assert recovered == fields["address"]
+    return header
 
 
 def node(**routes) -> Node:
@@ -246,7 +255,8 @@ async def test_push_op_posts_the_flat_op_fields_as_json() -> None:
 
     assert n.last.method == "POST"
     assert n.last.url.path == "/evm/ops"
-    assert n.last.headers["authorization"] == "Bearer vorq_sess_1"
+    signed_in(n.last)
+    assert "authorization" not in n.last.headers
     assert n.last.headers["content-type"] == "application/json"
     # No envelope: the op's fields sit beside `op` and `signature`.
     assert req_json(n.last) == {
@@ -343,6 +353,7 @@ async def test_upload_file_posts_purpose_then_the_file_and_returns_the_cid() -> 
 
     assert n.last.method == "POST"
     assert n.last.url.path == "/v1/files"
+    signed_in(n.last)
     fields, file = req_form(n.last)   # asserts no field follows the file part
     assert fields == {"purpose": "result"}
     assert file == ("file", content)
@@ -418,11 +429,11 @@ async def test_a_retryable_503_is_not_a_refusal() -> None:
         await n.client().push_op("claim", {"job_id": "0xjob"}, "0xsig")
 
 
-async def test_a_401_re_handshakes_once() -> None:
+async def test_a_401_re_signs_once() -> None:
     seen: list[str] = []
 
     def door(request: httpx.Request) -> httpx.Response:
-        seen.append(request.headers["authorization"])
+        seen.append(signed_in(request))
         if len(seen) == 1:
             return json_response(401, {"error": {"type": "authentication_error"}})
         return OP_OK
@@ -430,22 +441,22 @@ async def test_a_401_re_handshakes_once() -> None:
     n = Node({"POST /evm/ops": door})
     result = await n.client().push_op("claim", {"job_id": "0xjob"}, "0xsig")
     assert result.tx_hash == "0xtx"
-    assert seen == ["Bearer vorq_sess_1", "Bearer vorq_sess_2"]
-    assert n.sessions == 2
+    assert len(seen) == 2 and seen[0] != seen[1]  # the retry carries a fresh header
 
 
 async def test_a_second_401_propagates() -> None:
     """Exactly one retry, and then it gives up.
 
-    A session that is refused twice is not a stale token — it is a wallet the
-    node will not authenticate — and re-handshaking in a loop would turn that
-    into an unbounded spin against the auth surface.
+    A fresh header that is refused too is not a stale one — it is a sign-in the
+    node will not accept — and re-signing in a loop would turn that into an
+    unbounded spin against the door.
     """
-    n = node(**{"POST /evm/ops": json_response(401, {"error": {"type": "authentication_error"}})})
+    n = node(**{"POST /evm/ops": json_response(401, {"error": {"type": "authentication",
+                                                               "code": "invalid_sign_in"}})})
     with pytest.raises(httpx.HTTPStatusError) as exc:
         await n.client().push_op("claim", {"job_id": "0xjob"}, "0xsig")
     assert exc.value.response.status_code == 401
-    assert n.sessions == 2
+    assert len(n.requests) == 2
 
 
 # --------------------------------------------------------------------------- #
@@ -588,17 +599,17 @@ async def test_list_open_jobs_omits_every_filter_it_was_not_given() -> None:
 ASSIGNED = {"jobs": [OPEN_ROW], "as_of_block": 1}
 
 
-async def test_the_sweep_s_poll_is_the_open_book_with_free_under_the_session() -> None:
+async def test_the_sweep_s_poll_is_the_open_book_with_free_under_the_sign_in() -> None:
     """With ``free`` the same listing is *this provider's* poll: the coordinator
-    leases it what it can start and answers only that, so the call rides the
-    session — the node resolves the caller from the token and the daemon sends
-    no provider id of its own."""
+    leases it what it can start and answers only that, so the call is signed in
+    — the node resolves the caller from the header and the daemon sends no
+    provider id of its own."""
     n = node(**{"GET /evm/jobs": json_response(200, ASSIGNED)})
     jobs = await n.client(models=resolver()).list_open_jobs(
         7, free=2, min_rate_in=160_000, min_rate_out=480_000
     )
 
-    assert n.last.headers["authorization"] == "Bearer vorq_sess_1"
+    signed_in(n.last)
     assert dict(n.last.url.params) == {
         "state": "Open", "model": "7", "free": "2",
         "min_rate_out": "0.48", "min_rate_in": "0.16",
@@ -606,10 +617,20 @@ async def test_the_sweep_s_poll_is_the_open_book_with_free_under_the_session() -
     assert len(jobs) == 1
 
 
-async def test_the_public_read_carries_no_session() -> None:
+async def test_the_public_read_carries_no_sign_in() -> None:
     n = node(**{"GET /evm/jobs": json_response(200, ASSIGNED)})
     await n.client(models=resolver()).list_open_jobs(7)
-    assert "authorization" not in n.last.headers
+    assert "sign-in-with-x" not in n.last.headers
+
+
+async def test_a_poll_from_an_unregistered_wallet_is_not_registered() -> None:
+    """The node resolves the provider per poll, so a wallet deregistered under a
+    running daemon is refused there, typed rather than as a bare 403."""
+    n = node(**{"GET /evm/jobs": json_response(
+        403, {"error": {"type": "authentication", "code": "not_registered",
+                        "message": "Wallet is not registered as a provider."}})})
+    with pytest.raises(NotRegisteredError, match="not a registered provider"):
+        await n.client(models=resolver()).list_open_jobs(7, free=1)
 
 
 async def test_the_poll_omits_a_floor_it_was_not_given() -> None:
@@ -631,11 +652,11 @@ async def test_the_poll_puts_a_rate_floor_on_the_wire_as_a_usd_string() -> None:
     assert n.last.url.params["min_rate_out"] == format_usd(floor, 6)
 
 
-async def test_the_poll_re_handshakes_once_on_a_401() -> None:
+async def test_the_poll_re_signs_once_on_a_401() -> None:
     seen: list[str] = []
 
     def door(request: httpx.Request) -> httpx.Response:
-        seen.append(request.headers["authorization"])
+        seen.append(signed_in(request))
         if len(seen) == 1:
             return json_response(401, {"error": {"type": "authentication_error"}})
         return json_response(200, ASSIGNED)
@@ -643,7 +664,7 @@ async def test_the_poll_re_handshakes_once_on_a_401() -> None:
     n = Node({"GET /evm/jobs": door})
     jobs = await n.client(models=resolver()).list_open_jobs(7, free=1)
     assert len(jobs) == 1
-    assert seen == ["Bearer vorq_sess_1", "Bearer vorq_sess_2"]
+    assert len(seen) == 2 and seen[0] != seen[1]
 
 
 async def test_the_poll_records_the_block_it_was_answered_at() -> None:
@@ -853,8 +874,8 @@ async def test_get_allowlist() -> None:
     assert await n.client().get_allowlist() == body
 
 
-async def test_public_reads_carry_no_session() -> None:
-    """None of these doors is gated, so none of them mints a token."""
+async def test_public_reads_carry_no_sign_in() -> None:
+    """None of these doors is gated, so none of them carries a header."""
     n = node(**{
         "GET /evm/chain": json_response(200, CHAIN_BODY),
         "GET /evm/models": json_response(200, MODELS_BODY),
@@ -864,8 +885,7 @@ async def test_public_reads_carry_no_session() -> None:
     await client.chain_context()
     await client.get_models()
     await client.get_allowlist()
-    assert n.sessions == 0
-    assert all("authorization" not in r.headers for r in n.requests)
+    assert all("sign-in-with-x" not in r.headers for r in n.requests)
 
 
 # --------------------------------------------------------------------------- #
@@ -887,7 +907,7 @@ async def test_push_asks_posts_the_snapshot_and_its_signature() -> None:
 
     assert n.last.method == "PUT"
     assert req_json(n.last) == {"snapshot": SNAPSHOT, "signature": "0xsig"}
-    assert n.last.headers["authorization"] == "Bearer vorq_sess_1"
+    signed_in(n.last)
 
 
 async def test_a_stale_snapshot_is_a_typed_conflict() -> None:
@@ -918,13 +938,16 @@ async def test_an_ask_push_from_the_wrong_signer_is_rejected() -> None:
 # --------------------------------------------------------------------------- #
 
 
-async def test_the_provider_id_comes_from_the_session_handshake() -> None:
-    """Q16: ``POST /auth/session`` already answers it. No new route."""
-    n = node(**{"POST /evm/ops": OP_OK})
+async def test_the_provider_id_comes_from_the_directory_by_operator() -> None:
+    """Read once, from the public directory, and never from a gated door."""
+    n = node(**{"GET /evm/providers": json_response(
+        200, {"providers": [{"provider_id": "1"}], "as_of_block": "9"})})
     client = n.client()
     assert client.provider_id is None
-    await client.push_op("claim", {"job_id": "0xjob"}, "0xsig")
+    await client.coordinator.load_provider_id()
     assert client.provider_id == 1
+    assert n.last.url.params["operator"] == client.address
+    assert "sign-in-with-x" not in n.last.headers
 
 
 def test_the_daemon_holds_no_rpc_concept() -> None:
@@ -948,7 +971,7 @@ def test_release_is_not_a_chain_door() -> None:
 
 
 def test_the_shared_timeout_budgets_its_body_legs_for_the_largest_upload() -> None:
-    """One static budget on the session, not one computed per result.
+    """One static budget on the client, not one computed per result.
 
     `read` and `write` carry a body and are sized once for the largest thing the
     daemon sends — the files door stores up to 200 MiB and answers only once the

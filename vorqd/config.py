@@ -364,7 +364,7 @@ def _build_provider(d, *, confidential: bool, models) -> ProviderConfig:
     box_key = d.get("box_key") if confidential else _require(d, "box_key", "provider")
     return ProviderConfig(
         # A `provider.id` key, if present, is silently ignored: the daemon's id is
-        # admin-issued and discovered at the session handshake, never configured.
+        # admin-issued and read at startup by operator address, never configured.
         wallet_key=d.get("wallet_key"),  # optional: a fresh wallet is generated when omitted
         box_key=box_key,  # operator-held Curve25519 identity; ephemeral in confidential mode
         api_url=d.get("api_url") or DEFAULT_API_URL,

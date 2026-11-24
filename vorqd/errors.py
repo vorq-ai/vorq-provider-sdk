@@ -156,11 +156,12 @@ class DeadlineExceeded(BackendError):
 
 
 class NotRegisteredError(VorqdError):
-    """A ``403 not_registered`` from ``POST /auth/session`` for a provider-role handshake.
+    """The wallet is not a registered provider's operator.
 
-    A retryable provisioning state — the wallet is not (yet) registered as a
-    provider on the coordinator — distinct from a bad-signature ``401``.
-    Callers may retry the handshake once registration completes.
+    Raised when ``GET /evm/providers?operator=…`` lists no provider for the
+    wallet, and on the poll's ``403 not_registered``. A provisioning state —
+    the wallet is not (yet) registered, or its registration is not indexed yet —
+    distinct from a refused sign-in (``401 invalid_sign_in``).
     """
 
 

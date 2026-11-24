@@ -52,14 +52,6 @@
         "chainId": 84532
       },
       "separator": null
-    },
-    "session": {
-      "domain": {
-        "name": "VORQ Session",
-        "version": "1",
-        "chainId": 84532
-      },
-      "separator": null
     }
   },
   "cases": [
@@ -87,6 +79,10 @@
             }
           ],
           "Order": [
+            {
+              "name": "owner",
+              "type": "address"
+            },
             {
               "name": "c",
               "type": "bytes32"
@@ -133,6 +129,7 @@
           "verifyingContract": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
         },
         "message": {
+          "owner": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
           "c": "0xef1815ef5d6b0fc3e7efed1f823424236e5a273e2154c98ec2cdfd744de139b5",
           "modelId": 1,
           "slaSecs": 3600,
@@ -144,9 +141,9 @@
           "expiresAt": 1800003600
         }
       },
-      "digest": "0x83433a400a0c09286078f4ad9d17b4e72ea7f944ce29e7192605992bfa517ab6",
+      "digest": "0x0de083c76cebd3d90b2b19324091adf3e5e03bd320aa08568175884bbf8386d1",
       "signer": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
-      "signature": "0x14e7969b4dbce17c9ec96782d8fd65668ad9013f02f9bed50531b71f6da567374a1b0747cf01b5547bb9087d91b4efa549d3d8f3e88500146978a8aff6f6484c1b",
+      "signature": "0xd2f33381be7a4fa39a3c27aed62cc913da818b634c3a5a39205fb3c59aa0358f53ae33053faffcf39e38a1d0ebe1d65ff67ea3cfd24987d2e850ab2063e215b51c",
       "extra": {
         "owner": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
         "job_id": "0x74df3a3c4f813c80a4d5e27bd099a78751a21c05735003c6b86430aa2bbd8b40",
@@ -179,6 +176,10 @@
           ],
           "Order": [
             {
+              "name": "owner",
+              "type": "address"
+            },
+            {
               "name": "c",
               "type": "bytes32"
             },
@@ -224,6 +225,7 @@
           "verifyingContract": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
         },
         "message": {
+          "owner": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
           "c": "0x8c4f472c5651b196e8a101db8795d1bd0c29c31403dcbe30969788b6794fa780",
           "modelId": 1,
           "slaSecs": 86400,
@@ -235,9 +237,9 @@
           "expiresAt": 1800086400
         }
       },
-      "digest": "0xa227536dc086b9daff1ef0c4baa892ec204ceaa233977a565bed568a51314a65",
+      "digest": "0xcdf9240437ac1067bf5eca3ac81f379a08698815627fcc23bbb4bfeebf409ef2",
       "signer": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
-      "signature": "0xdf783d69a4818e0ec6b38ae77b57533376fd2d18f12977081f110e5c6a86a531794720a29232499ccc5157b9111e0de5d08e301aee8915a6ff9be29b088732e71c",
+      "signature": "0x7e11bf278111bd43b27d004d30c737dac9aac0278264dac14de631d50b620f91005313b9f94ac446599e040436629fa919ecd87c716f99a5b6d5fc2909a640441b",
       "extra": {
         "owner": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
         "job_id": "0x24e56989783345bc14ed5340dd6b79302d72463182d9cb82219191751808286a",
@@ -976,101 +978,6 @@
       "digest": "0xee7b1630a2e7d4f32e3e5fb93bbe315b8ab3d88acca8dd83c98cf56693d154e7",
       "signer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "signature": "0x6c3f61765ffaa44657592f9800be54103e44513cf3514376aa8fc188ff4ff4935318320e911d8148b2d48160c8faec488f82b4e5a5c439bc21e254138a5b63921b"
-    },
-    {
-      "name": "session",
-      "domain": "session",
-      "typed_data": {
-        "types": {
-          "EIP712Domain": [
-            {
-              "name": "name",
-              "type": "string"
-            },
-            {
-              "name": "version",
-              "type": "string"
-            },
-            {
-              "name": "chainId",
-              "type": "uint256"
-            }
-          ],
-          "VorqSession": [
-            {
-              "name": "address",
-              "type": "address"
-            },
-            {
-              "name": "nonce",
-              "type": "string"
-            }
-          ]
-        },
-        "primaryType": "VorqSession",
-        "domain": {
-          "name": "VORQ Session",
-          "version": "1",
-          "chainId": 84532
-        },
-        "message": {
-          "address": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
-          "nonce": "vorq-session-nonce-0001"
-        }
-      },
-      "digest": "0xc5acacb9bc5dfde1150d8d4ddbd11a1badbdcd378a5c1c69d77c8b20b72b97d6",
-      "signer": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
-      "signature": "0x91ef95fda3b7df0feb0985f24ec38fd4b03cf902ea3fd78b6ca106c9b69b7c79496a9095230ae6033e5876b4f310657f7e60bb4ecbe2b643476ca5c1e52ce74b1c"
-    },
-    {
-      "name": "withdraw",
-      "domain": "job_registry",
-      "typed_data": {
-        "types": {
-          "EIP712Domain": [
-            {
-              "name": "name",
-              "type": "string"
-            },
-            {
-              "name": "version",
-              "type": "string"
-            },
-            {
-              "name": "chainId",
-              "type": "uint256"
-            },
-            {
-              "name": "verifyingContract",
-              "type": "address"
-            }
-          ],
-          "Withdraw": [
-            {
-              "name": "amount",
-              "type": "uint128"
-            },
-            {
-              "name": "issuedAt",
-              "type": "uint64"
-            }
-          ]
-        },
-        "primaryType": "Withdraw",
-        "domain": {
-          "name": "VORQ Jobs",
-          "version": "2",
-          "chainId": 84532,
-          "verifyingContract": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
-        },
-        "message": {
-          "amount": "1000",
-          "issuedAt": 1800000000
-        }
-      },
-      "digest": "0xb789f9d1c63258d12585144b6bae0205d28b70728f75639f3dcfb93c02fb603b",
-      "signer": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
-      "signature": "0xceade56db596d35670968632903fa7c5c5406ab97c5d95696f973bb9d69ede886322ecdc94176864e77aaf3901ac8022cad864487b5a10740d40d122dd5912c81c"
     }
   ]
 }

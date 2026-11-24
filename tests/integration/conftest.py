@@ -93,7 +93,7 @@ STATES = {"Open": 0, "Claimed": 1, "Settled": 2, "Cancelled": 3}
 class Emulator:
     """A coordinator node's surface, backed by an in-memory job store."""
 
-    PROVIDER_ID = 7   # admin-issued; ambient from the session
+    PROVIDER_ID = 7   # admin-issued; read by operator address at startup
 
     def __init__(self, jobs: list[dict], models: list[dict] | None = None):
         pinned = [pinned_job(j, j.get("input_body", {})) for j in jobs]
@@ -126,11 +126,8 @@ class Emulator:
     def route(self, req: httpx.Request) -> httpx.Response | None:
         path = req.url.path
         method = req.method
-        if path == "/auth/nonce":
-            return httpx.Response(200, json={"nonce": "n", "expires_at": 9_999_999_999, "chain_id": 84532})
-        if path == "/auth/session":
-            return httpx.Response(200, json={"token": "vorq_sess_1", "expires_at": 9_999_999_999,
-                                             "provider_id": self.PROVIDER_ID})
+        if path == "/evm/providers" and method == "GET":
+            return httpx.Response(200, json={"providers": [self._provider_rec()], "as_of_block": "1"})
         if path.startswith("/evm/providers/") and method == "GET":
             return httpx.Response(200, json=self._provider_rec())
         if path == "/evm/asks" and method == "PUT":
@@ -148,8 +145,8 @@ class Emulator:
                     and (model is None or j["model_id"] == model)
                     and (provider is None or str(j.get("provider_id")) == provider)]
             if "free" in req.url.params:
-                # The provider poll: session-gated, Open rows on the model, at most `free`.
-                assert req.headers.get("authorization", "").startswith("Bearer vorq_sess_")
+                # The provider poll: signed in, Open rows on the model, at most `free`.
+                assert "sign-in-with-x" in req.headers
                 assert state == "Open" and model is not None
                 jobs = jobs[: int(req.url.params["free"])]
             return httpx.Response(200, json={"jobs": jobs, "as_of_block": "1"})

@@ -1,12 +1,12 @@
-"""WalletSigner: EIP-712 VorqSession signing; wallet key is required."""
+"""WalletSigner: EIP-191 message signing; wallet key is required."""
 
 from __future__ import annotations
 
 import pytest
 from eth_account import Account
-from eth_account.messages import encode_typed_data
+from eth_account.messages import encode_defunct
 
-from vorqd._crypto import SESSION_TYPES, WalletSigner, vorq_domain
+from vorqd._crypto import WalletSigner
 
 KEY = "0x" + "4a" * 32
 
@@ -22,11 +22,10 @@ def test_key_from_env(monkeypatch):
     assert WalletSigner().address == Account.from_key(KEY).address
 
 
-def test_sign_nonce_is_recoverable():
+def test_sign_message_is_recoverable():
     signer = WalletSigner(KEY)
-    sig = signer.sign_nonce("nonce-123", 84532)
-    msg = encode_typed_data(vorq_domain(84532), SESSION_TYPES, {"address": signer.address, "nonce": "nonce-123"})
-    assert Account.recover_message(msg, signature=sig) == signer.address
+    sig = signer.sign_message("sign in\nto VORQ")
+    assert Account.recover_message(encode_defunct(text="sign in\nto VORQ"), signature=sig) == signer.address
 
 
 # --- payload confidentiality (box cipher + DEK) ------------------------------

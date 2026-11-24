@@ -1,7 +1,7 @@
 """Shared test helpers for the vorqd suite.
 
 Provides a routed ``httpx.MockTransport`` factory so unit tests can stand in for
-the coordinator/chain surface (``/evm/*``, ``/v1/files``, ``/auth/*``) without a
+the coordinator/chain surface (``/evm/*``, ``/v1/files``) without a
 live emulator, mirroring the client SDK's test conventions.
 """
 

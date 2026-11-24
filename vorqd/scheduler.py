@@ -18,9 +18,9 @@ withdrawn from the job that tripped it and re-listed after a cooldown. A
 ``402`` — the backend account out of funds — trips every model at once and gives
 back each held job not yet accepted upstream. Every failure path frees its slot.
 
-**The daemon speaks to a coordinator node and to nothing else.** Startup is a
-session handshake, the catalog (which binds every configured model name to the
-``uint32`` the chain uses), the provider record, a signed ``set_identity`` on a
+**The daemon speaks to a coordinator node and to nothing else.** Startup is
+the provider id read by operator address, the catalog (which binds every
+configured model name to the ``uint32`` the chain uses), the provider record, a signed ``set_identity`` on a
 confidential boot, a signed ``request_capacity``, and the first ask snapshot.
 Everything after that is a signed artifact the node relays and pays for: this
 process holds no RPC, no nonce, no gas and no transaction.
@@ -420,9 +420,9 @@ class Scheduler:
 
     @property
     def provider(self) -> int | None:
-        # The admin-issued id, discovered at the session handshake; None before it.
-        # Providers never transmit this — it is ambient from the session — but it is
-        # still the value compared against a job's designated pin (int == int).
+        # The admin-issued id, read at startup by operator address; None before it.
+        # Providers never transmit this — the poll resolves it from the sign-in — but
+        # it is still the value compared against a job's designated pin (int == int).
         return self._coord.provider_id
 
     @property
@@ -525,14 +525,15 @@ class Scheduler:
 
     async def startup(self) -> None:
         # Wait out admin provisioning: until the operator wallet is registered as a
-        # provider, the handshake 403s. Poll until it succeeds so e2e bootstrap
-        # ordering (daemon vs. admin registration) is race-free.
+        # provider — and the coordinator has indexed it — the directory lists no
+        # provider for it. Poll until it does so e2e bootstrap ordering (daemon
+        # vs. admin registration) is race-free.
         while True:
             try:
-                await self._coord.token()
+                await self._coord.load_provider_id()
                 break
-            except NotRegisteredError:
-                log.info("not registered with the coordinator; waiting for admin provisioning")
+            except NotRegisteredError as exc:
+                log.info("not registered with the coordinator; waiting for admin provisioning (%s)", exc)
                 await asyncio.sleep(self._config.provider.poll_interval_s)
 
         # The catalog, before anything that has to name a model by number: the
@@ -750,7 +751,7 @@ class Scheduler:
         chain immediately; there is no TTL and therefore no heartbeat to keep it
         alive. Pushing to this operator's own node *is* the self-publication
         path — and because the artifact is signed rather than authorised by a
-        session, any key may land the same bytes through any relayer if this one
+        sign-in, any key may land the same bytes through any relayer if this one
         will not, and a duplicate is a no-op under the monotonic ``signedAt``.
 
         Unchanged means unpushed. Every push spends the node's gas and consumes
@@ -1246,7 +1247,7 @@ class Scheduler:
         coordinator's call to refuse, and a refused settle is reported like any
         other, so nothing is stranded either way."""
         if self.provider is None:
-            # A session that carries no provider id can own no claims: nothing to
+            # A wallet with no provider id can own no claims: nothing to
             # recover, and retrying would only warn every sweep for the whole boot.
             return
         try:
@@ -1519,21 +1520,15 @@ class Scheduler:
         """The metric label and the operator's detail for a settle that did not land.
 
         The label names the surface that actually failed, because that is what an
-        operator pages on. A settle needs a session, so a failed handshake arrives
-        here without the chain surface ever having seen the settle; a transport
-        failure means nothing answered at all; and 413 is the one condition an
-        operator can act on — the sealed result, media frames and all, is past
-        the node's blob ceiling, so the model's ``units_out`` cap admits jobs
-        whose output cannot be delivered.
+        operator pages on. A transport failure means nothing answered at all;
+        413 is the one condition an operator can act on — the sealed result,
+        media frames and all, is past the node's blob ceiling, so the model's
+        ``units_out`` cap admits jobs whose output cannot be delivered.
         """
         if not isinstance(exc, httpx.HTTPStatusError):
             return ("settle_transport_error",
                     f"the settle could not be delivered ({type(exc).__name__})")
         status = exc.response.status_code
-        if exc.request.url.path.startswith("/auth/"):
-            return (f"session_http_{status}",
-                    f"the session handshake was refused with HTTP {status}, so the settle was "
-                    "never sent (the failure report needs that session too)")
         if status == 413:
             return ("settle_result_too_large",
                     f"the sealed result is {result_size} bytes, past the node's ceiling")

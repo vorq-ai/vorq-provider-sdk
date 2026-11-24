@@ -47,8 +47,8 @@ WORKDIR /home/vorqd
 EXPOSE 9090
 
 # /healthz answers 200 only when the scheduler loop is running and the API is
-# reachable under an authenticated session — the two conditions the daemon needs
-# to make any progress — so it is the right liveness signal, not a process check.
+# reachable and lists this wallet as a registered provider — the two conditions
+# the daemon needs to make any progress — so it is the right liveness signal, not a process check.
 # An unhealthy daemon answers 503 and a stopped one refuses the connection; both
 # raise here, so the probe catches everything and reports it as a plain exit 1
 # rather than a traceback in `docker inspect`. The timeout is the probe's own, a

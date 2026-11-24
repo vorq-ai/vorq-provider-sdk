@@ -24,8 +24,8 @@ This installs the `vorqd` command. The rest of this page assumes the virtualenv 
 
 A provider holds two keys:
 
-- the **operator wallet** (secp256k1). The daemon signs its session and every claim, settle and
-  price update with it. Use a dedicated wallet for this.
+- the **operator wallet** (secp256k1). The daemon signs its sign-in header and every claim,
+  settle and price update with it. Use a dedicated wallet for this.
 - the **box key** (Curve25519). Clients seal job payloads to its public half, and the daemon
   decrypts with the private half.
 
@@ -47,7 +47,7 @@ EOF
 
 Keep the two private values secret. Send the **wallet address** and the **box public key** to
 VORQ provider onboarding. Onboarding registers them and issues your provider id. You never
-configure that id: the daemon learns it when it signs in.
+configure that id: the daemon looks it up by wallet address at startup.
 
 You can start the daemon before registration is complete. Until then it logs
 `not registered with the coordinator; waiting for admin provisioning` and retries.
@@ -105,7 +105,7 @@ export VORQ_BOX_KEY=<your box key>
 vorqd --config vorqd.yaml
 ```
 
-The daemon signs in, binds your models to the catalog, checks that your box key matches the
+The daemon looks up its provider id, binds your models to the catalog, checks that your box key matches the
 one on record, requests capacity, publishes its asks and starts polling. It logs one JSON
 object per line:
 

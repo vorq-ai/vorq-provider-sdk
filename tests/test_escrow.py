@@ -151,8 +151,7 @@ async def test_the_request_carries_the_wrap_and_the_digest_and_never_the_payload
 
 
 async def test_the_signature_recovers_to_the_provider_over_the_escrow_domain():
-    """Third namespace, on purpose: a captured session login must not be a
-    release and a captured chain op must not be either."""
+    """Its own namespace, on purpose: a captured chain op must not be a release."""
     server = FakeEscrowServer()
     signer = WalletSigner.generate()
     await a_client(server, signer).release(a_job(), server.wrap(), ciphertext_hash(b"ct"))

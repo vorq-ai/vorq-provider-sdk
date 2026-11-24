@@ -1,134 +1,127 @@
-"""CoordinatorClient: the session handshake."""
+"""CoordinatorClient: the cached sign-in header and the provider id read."""
 
 from __future__ import annotations
 
+import base64
 import json
 
 import httpx
 import pytest
+from eth_account import Account
+from eth_account.messages import encode_defunct
 
 from vorqd._crypto import WalletSigner
 from vorqd.coordinator import CoordinatorClient
-from vorqd.errors import NotRegisteredError
+from vorqd.errors import ConfigError, NotRegisteredError
+from vorqd.siwx import sign_in_message
 
-API = "http://coord.test"
+API = "http://coordinator.railway.internal:8402"
+CHAIN_ID = 8453
 
 
 class Fake:
-    """Routed handler standing in for /auth/*."""
+    """Routed handler standing in for ``/evm/chain`` and ``/evm/providers``."""
 
-    def __init__(self, now: float = 1_000.0, provider_id: int | None = 42, registered: bool = True):
+    def __init__(self, now: float = 1_764_000_000.0, provider_id: int | None = 42):
         self.now = now
-        self.nonce_calls = 0
-        self.session_calls = 0
-        self.session_ttl = 86_400
         self.provider_id = provider_id
-        self.registered = registered
+        self.chain_reads = 0
+        self.operator_reads: list[str] = []
 
     def clock(self) -> float:
         return self.now
 
     def handler(self, req: httpx.Request) -> httpx.Response:
         path = req.url.path
-        if path == "/auth/nonce":
-            self.nonce_calls += 1
-            assert req.url.params["address"].startswith("0x")
-            return httpx.Response(200, json={"nonce": f"n{self.nonce_calls}", "expires_at": self.now + 300, "chain_id": 84532})
-        if path == "/auth/session":
-            self.session_calls += 1
-            body = json.loads(req.content)
-            assert body["role"] == "provider"
-            if not self.registered:
-                return httpx.Response(
-                    403,
-                    json={"error": {"message": "Wallet is not registered as a provider.",
-                                     "type": "authentication_error", "code": "not_registered"}},
-                )
-            resp = {"token": f"vorq_sess_{self.session_calls}", "expires_at": self.now + self.session_ttl}
-            if self.provider_id is not None:
-                resp["provider_id"] = self.provider_id
-            return httpx.Response(200, json=resp)
+        if path == "/evm/chain":
+            self.chain_reads += 1
+            return httpx.Response(200, json={"chain_id": CHAIN_ID})
+        if path == "/evm/providers":
+            assert "sign-in-with-x" not in req.headers  # a public read
+            self.operator_reads.append(req.url.params["operator"])
+            rows = [] if self.provider_id is None else [{"provider_id": self.provider_id}]
+            return httpx.Response(200, json={"providers": rows, "as_of_block": "9"})
         return httpx.Response(404, json={"error": {"message": "no route", "type": "not_found"}})
 
 
-def make_client(fake: Fake) -> CoordinatorClient:
+def make_client(fake: Fake, signer: WalletSigner | None = None) -> CoordinatorClient:
     ac = httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))
-    return CoordinatorClient(ac, API, WalletSigner.generate(), clock=fake.clock, refresh_margin_s=60)
+    return CoordinatorClient(ac, API, signer or WalletSigner.generate(), clock=fake.clock)
 
 
-async def test_first_token_handshakes_then_caches():
+def decode(header: str) -> dict:
+    return json.loads(base64.b64decode(header))
+
+
+async def test_the_header_signs_the_api_host_for_five_minutes():
+    fake = Fake()
+    signer = WalletSigner.generate()
+    fields = decode(await make_client(fake, signer).header())
+    assert fields["domain"] == "coordinator.railway.internal:8402"
+    assert fields["uri"] == API
+    assert fields["chainId"] == f"eip155:{CHAIN_ID}"
+    assert fields["address"] == signer.address
+    assert (fields["version"], fields["type"]) == ("1", "eip191")
+    assert fields["issuedAt"] == "2025-11-24T16:00:00.000Z"
+    assert fields["expirationTime"] == "2025-11-24T16:05:00.000Z"
+    assert len(fields["nonce"]) >= 8 and fields["nonce"].isalnum()
+    assert "statement" not in fields
+    recovered = Account.recover_message(encode_defunct(text=sign_in_message(fields)),
+                                        signature=fields["signature"])
+    assert recovered == signer.address
+
+
+async def test_the_header_is_cached_until_a_minute_before_expiry():
     fake = Fake()
     cc = make_client(fake)
-    t1 = await cc.token()
-    assert t1 == "vorq_sess_1"
-    assert (fake.nonce_calls, fake.session_calls) == (1, 1)
-    t2 = await cc.token()  # within validity -> no new handshake
-    assert t2 == "vorq_sess_1"
-    assert (fake.nonce_calls, fake.session_calls) == (1, 1)
+    first = await cc.header()
+    fake.now += 239
+    assert await cc.header() == first
+    fake.now += 1  # 240 s in: inside the 60 s margin
+    second = await cc.header()
+    assert second != first
+    assert decode(second)["issuedAt"] == "2025-11-24T16:04:00.000Z"
+    assert fake.chain_reads == 1  # the chain id is read once
 
 
-async def test_token_refreshes_after_expiry():
+async def test_invalidate_forces_a_fresh_header():
     fake = Fake()
     cc = make_client(fake)
-    await cc.token()
-    fake.now += fake.session_ttl  # push past expiry (minus margin)
-    t = await cc.token()
-    assert t == "vorq_sess_2"
-    assert fake.session_calls == 2
+    first = await cc.header()
+    cc.invalidate()
+    cc.invalidate()  # idempotent
+    assert await cc.header() != first
+
+
+async def test_the_provider_id_is_read_by_operator_address():
+    fake = Fake(provider_id=7)
+    signer = WalletSigner.generate()
+    cc = make_client(fake, signer)
+    assert cc.provider_id is None  # nothing before the read
+    assert await cc.load_provider_id() == 7
+    assert cc.provider_id == 7
+    assert fake.operator_reads == [signer.address]
+
+
+async def test_an_unlisted_operator_is_not_registered():
+    fake = Fake(provider_id=None)
+    cc = make_client(fake)
+    with pytest.raises(NotRegisteredError, match="not a registered provider"):
+        await cc.load_provider_id()
+    assert cc.provider_id is None
+    fake.provider_id = 3  # indexed on a later read
+    assert await cc.load_provider_id() == 3
+
+
+def test_a_single_label_host_is_refused_at_construction():
+    with pytest.raises(ConfigError, match="cannot be signed in"):
+        CoordinatorClient(httpx.AsyncClient(), "http://coordinator:8402", WalletSigner.generate())
 
 
 async def test_job_bytes_are_not_a_coordinator_concern():
     # Task bytes are content-addressed and fetched from the public blob surface,
-    # verified against the job's own commitment — the session plays no part. A
+    # verified against the job's own commitment — the sign-in plays no part. A
     # result, media included, is sealed to the client's key and rides the settle
     # call, so there is no file surface to upload to or read back from either.
     for gone in ("download_input", "download_file", "upload_result"):
         assert not hasattr(CoordinatorClient, gone)
-
-
-async def test_handshake_sends_provider_role_and_captures_provider_id():
-    fake = Fake(provider_id=7)
-    cc = make_client(fake)
-    assert cc.provider_id is None  # nothing before the first handshake
-    await cc.token()
-    assert cc.provider_id == 7
-
-
-async def test_provider_id_none_when_server_omits_it():
-    fake = Fake(provider_id=None)
-    cc = make_client(fake)
-    await cc.token()
-    assert cc.provider_id is None
-
-
-async def test_not_registered_raises_typed_error_and_caches_nothing():
-    fake = Fake(registered=False)
-    cc = make_client(fake)
-    with pytest.raises(NotRegisteredError):
-        await cc.token()
-    assert fake.session_calls == 1
-    # No token cached: a later, successful handshake still works.
-    fake.registered = True
-    t = await cc.token()
-    assert t == "vorq_sess_2"
-
-
-async def test_invalidate_forces_rehandshake_on_next_token_call():
-    fake = Fake()
-    cc = make_client(fake)
-    await cc.token()
-    assert (fake.nonce_calls, fake.session_calls) == (1, 1)
-    cc.invalidate()
-    t = await cc.token()
-    assert t == "vorq_sess_2"
-    assert (fake.nonce_calls, fake.session_calls) == (2, 2)
-
-
-async def test_invalidate_is_idempotent_and_safe_with_nothing_cached():
-    fake = Fake()
-    cc = make_client(fake)
-    cc.invalidate()
-    cc.invalidate()
-    t = await cc.token()
-    assert t == "vorq_sess_1"
-    assert (fake.nonce_calls, fake.session_calls) == (1, 1)

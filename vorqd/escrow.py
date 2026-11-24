@@ -70,10 +70,10 @@ ESCROW_KEY_LOST = "escrow_key_lost"
 #: so the bound has a name where the request is built.
 RELEASE_SKEW_SECONDS = 600
 
-#: The escrow's EIP-712 domain — a **third** namespace, and deliberately neither
-#: the session handshake's ``{VORQ, 1}`` nor the registries' ``{VORQ, 2,
-#: verifyingContract}``: a captured login must not be a release, and a captured
-#: op must not be either. There is no ``verifyingContract`` because no contract
+#: The escrow's EIP-712 domain — its own namespace, and deliberately not the
+#: registries' ``{VORQ, 2, verifyingContract}``: a captured op must not be a
+#: release. A sign-in is EIP-191 text, never typed data, so it cannot be one
+#: either. There is no ``verifyingContract`` because no contract
 #: verifies this — the escrow is an API. The chain id is bound because one
 #: provider wallet is registered on more than one deployment and a job id is
 #: derivable on all of them.

@@ -29,8 +29,8 @@ models:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `api_url` | `https://api.vorq.co` | Base URL of the VORQ coordinator. |
-| `wallet_key` | `$VORQ_WALLET_KEY` | Operator wallet private key (secp256k1, hex). Signs the session and every operation. The daemon exits if no key is available. |
+| `api_url` | `https://api.vorq.co` | Base URL of the VORQ coordinator. Its host is the sign-in domain, so it must be a dotted host name, an IPv4 address or `localhost`. |
+| `wallet_key` | `$VORQ_WALLET_KEY` | Operator wallet private key (secp256k1, hex). Signs the sign-in header and every operation. The daemon exits if no key is available. |
 | `box_key` | required; forbidden when confidential | Curve25519 private key (64 hex characters) that opens designated payloads. Its public half must match your provider record. Must be absent when any model sets `confidential: true`. |
 | `capacity` | derived | Jobs the daemon requests to hold at once; a positive integer. Unset, it is the sum over models of each entry's `rate_limit` window at its shortest SLA, else its `concurrency`; an entry with neither makes it required. |
 | `metrics_port` | `9090` | Port of the ops server (`/healthz`, `/metrics`), bound on all interfaces. |

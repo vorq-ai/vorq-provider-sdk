@@ -39,7 +39,7 @@ CHAIN_BODY = {
 
 COORD = "coord.test"
 BACKEND = "backend.test"
-PROVIDER_ID = 7   # admin-issued; ambient from the session, never in a request body
+PROVIDER_ID = 7   # admin-issued; read by operator address, never in a request body
 OWNER = "0x" + "11" * 20
 MODEL = "deepseek-ai/deepseek-v4-pro:fp8"
 MODEL_ID = 7      # the uint32 the chain addresses the model by
@@ -88,12 +88,12 @@ class FakeStack:
         self.releases: list[dict] = []
         self.settled = None
         self.capacity_requested = None
-        self.session_calls = 0
+        self.provider_reads = 0
         # The daemon's box public key, set by the test before start() so the
         # registry record matches (a mismatch is fatal). Overriding it with a
         # different key exercises the box-key-mismatch guard.
         self.box_public_key: str | None = None
-        # 403 not_registered for the first N session handshakes, then registered.
+        # No provider listed for the operator on the first N directory reads.
         self.unregistered_calls = 0
         self.failed = None
 
@@ -113,15 +113,12 @@ class FakeStack:
             return httpx.Response(200, text="vllm:kv_cache_usage_perc 0.25\n")
         if host == BACKEND and path == "/v1/chat/completions":
             return httpx.Response(200, json={"choices": [{"message": {"content": "42"}}], "usage": {"prompt_tokens": 19, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 16}}})
-        if path == "/auth/nonce":
-            return httpx.Response(200, json={"nonce": f"n{self.session_calls}", "expires_at": 9_999_999_999, "chain_id": 84532})
-        if path == "/auth/session":
-            self.session_calls += 1
-            if self.session_calls <= self.unregistered_calls:
-                return httpx.Response(403, json={"error": {"message": "Wallet is not registered as a provider.",
-                                                           "type": "authentication_error", "code": "not_registered"}})
-            return httpx.Response(200, json={"token": f"vorq_sess_{self.session_calls}",
-                                             "expires_at": 9_999_999_999, "provider_id": PROVIDER_ID})
+        if path == "/evm/providers" and req.method == "GET":
+            # The startup read: the provider this operator signs for, if listed yet.
+            assert req.url.params["operator"].startswith("0x")
+            self.provider_reads += 1
+            rows = [] if self.provider_reads <= self.unregistered_calls else [self._provider_rec()]
+            return httpx.Response(200, json={"providers": rows, "as_of_block": "1"})
         if path.startswith("/evm/providers/") and req.method == "GET":
             return httpx.Response(200, json=self._provider_rec())
         if path == "/evm/asks" and req.method == "PUT":
@@ -138,8 +135,9 @@ class FakeStack:
             wanted = {"Open": 0, "Claimed": 1}.get(req.url.params.get("state"))
             jobs = [self.job] if self.job["state"] == wanted else []
             if "free" in req.url.params:
-                # The provider poll: session-gated, Open only, at most `free`.
-                assert req.headers.get("authorization", "").startswith("Bearer vorq_sess_")
+                # The provider poll: signed in, Open only, at most `free`.
+                signed = json.loads(base64.b64decode(req.headers["sign-in-with-x"]))
+                assert (signed["domain"], signed["chainId"]) == (COORD, f"eip155:{CHAIN_BODY['chain_id']}")
                 assert wanted == 0 and "model" in req.url.params
                 jobs = jobs[: int(req.url.params["free"])]
             return httpx.Response(200, json={"jobs": jobs, "as_of_block": "1"})
@@ -347,7 +345,7 @@ async def test_daemon_requests_capacity_publishes_and_settles():
     await daemon.run_once()
     await daemon.join()
     assert stack.settled is not None
-    # One op, carrying the bytes. Identity is the session and the signature, never
+    # One op, carrying the bytes. Identity is the sign-in and the signature, never
     # a body field; and the name of what was delivered is the node's to mint, so
     # nothing the daemon signed could have contained one.
     assert job_ops(stack) == ["claim", "settle"]
@@ -447,15 +445,41 @@ async def test_envelope_addressed_to_another_owner_is_refused():
 
 async def test_startup_waits_for_admin_provisioning_then_proceeds():
     # The wallet is registered by the admin only after the daemon starts: the first
-    # two handshakes 403 (not_registered); the daemon waits, then proceeds.
+    # two directory reads list no provider for it; the daemon waits, then proceeds.
     stack = FakeStack()
     stack.unregistered_calls = 2
     daemon = _build(stack, poll_interval_s=0.01)   # tiny sleep between provisioning polls
     await daemon.start()
-    assert stack.session_calls == 3   # two unregistered waits, then success
+    assert stack.provider_reads == 3   # two unregistered waits, then success
     assert stack.capacity_requested == 2
     assert live_quotes(stack)[0]["model_id"] == MODEL_ID
     await daemon.shutdown()
+
+
+async def test_healthz_is_startup_finished_and_not_stopping():
+    stack = FakeStack()
+    daemon = _build(stack)
+    assert not daemon._healthy()   # startup has not run
+    await daemon.start()
+    provider_id, reads = daemon._sched._coord.provider_id, stack.provider_reads
+    assert daemon._healthy()
+    # Local state only: no directory read, and the startup id is never replaced.
+    stack.unregistered_calls = reads + 10   # the directory would list nothing now
+    assert daemon._healthy()
+    assert stack.provider_reads == reads
+    assert daemon._sched._coord.provider_id == provider_id
+    await daemon.shutdown()
+    assert not daemon._healthy()
+
+
+async def test_healthz_makes_no_request():
+    def refuse(req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=req)
+
+    daemon = build_daemon(make_config(), transport=httpx.MockTransport(refuse))
+    daemon._started = True
+    assert daemon._healthy()   # an unreachable coordinator is not a dead daemon
+    await daemon._client.aclose()
 
 
 async def test_gateway_reads_are_the_only_read_path_with_a_propagation_budget(monkeypatch):

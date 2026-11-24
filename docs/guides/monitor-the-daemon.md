@@ -5,10 +5,12 @@ description: Wire up the health endpoint, scrape metrics, read the logs and repo
 
 ## Health
 
-`GET /healthz` on `provider.metrics_port` (default `9090`) answers `200 ok` while the daemon is
-running and holds a valid coordinator session, and `503 unhealthy` otherwise: the session
-cannot be renewed (the coordinator is unreachable or refuses the wallet), or the daemon is
-shutting down. Use it as the liveness probe of your supervisor or orchestrator.
+`GET /healthz` on `provider.metrics_port` (default `9090`) answers `200 ok` once startup has
+finished (the provider id is loaded and the catalog bound) and until shutdown begins. It answers
+`503 unhealthy` before that and while the daemon is shutting down. It reads local state only and
+makes no network call, so a coordinator redeploy or index lag does not fail it and a liveness
+restart does not kill in-flight jobs. Use it as the liveness probe of your supervisor or
+orchestrator.
 
 The daemon exits if the coordinator or its model catalog cannot be reached at startup, so run
 it under something that restarts it.
@@ -28,7 +30,7 @@ withdraws that model's asks without affecting `/healthz`. Watch `vorqd_asks_publ
 | `vorqd_asks_published` drops | A backend health check is failing or a breaker tripped. |
 | `vorqd_model_free{model}` at `0` while `vorqd_capacity_free` is not | That model's own limits are full. |
 | `vorqd_jobs_failed_total{reason="backend_exhausted"}` rising | The backend fails every attempt. Check its logs. |
-| `vorqd_jobs_failed_total` with a `settle_…` or `session_http_…` reason | Settles are not landing. See the reason list. |
+| `vorqd_jobs_failed_total` with a `settle_…` reason | Settles are not landing. See the reason list. |
 
 Every metric and failure reason is listed in the [metrics reference](../reference/metrics.md).
 

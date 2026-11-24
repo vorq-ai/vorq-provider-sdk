@@ -19,9 +19,10 @@ does not change them.
 3. Set the new key in `VORQ_WALLET_KEY` (or wherever `wallet_key` points).
 4. Start the daemon.
 
-Do not rotate under load. Once the record moves, every session signed by the old wallet is
-invalid. A running daemon re-signs in once on a `401` with the key it still has, fails, and can
-no longer claim or settle. The jobs it holds sit claimed until you deploy the new key and
+Do not rotate under load. Once the record moves, the old wallet is no longer a registered
+provider. A running daemon's next poll is refused with `403 not_registered` and the daemon
+stops; the operations it signs with the old key are refused too, so it can no longer claim or
+settle. The jobs it holds sit claimed until you deploy the new key and
 restart, and any whose window closes in the meantime count as missed SLAs.
 
 ## Rotate the box key

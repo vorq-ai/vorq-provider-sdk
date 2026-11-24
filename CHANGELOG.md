@@ -4,10 +4,26 @@ All notable changes to `vorqd` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] — Unreleased
+
+A breaking release: it needs a coordinator that reads the Sign-In-With-X header.
 
 ### Changed
 
+- The daemon signs in per request with the x402 Sign-In-With-X header
+  (CAIP-122): `SIGN-IN-WITH-X: base64(JSON)` of an EIP-4361 message's fields
+  and an EIP-191 signature by the operator wallet, with the host of
+  `provider.api_url` as domain and URI. Headers live five minutes, are re-signed
+  a minute before expiry, and once on a `401`. The nonce/session handshake and
+  its token are gone.
+- The provider id is read once at startup from
+  `GET /evm/providers?operator=<wallet>`; startup waits while the wallet is not
+  listed. A poll refused with `403 not_registered` raises `NotRegisteredError`
+  and stops the daemon.
+- `/healthz` reports healthy from the end of startup until shutdown begins. It
+  reads local state only and makes no coordinator request.
+- A `provider.api_url` whose host EIP-4361 cannot name (a single-label host such
+  as `coordinator`) is refused at startup.
 - Settle bills the backend's own usage. The `settle` op carries and signs
   `prompt_tok`, `cached_tok`, `completion_tok` and `rate_in_cached`
   (`Settle(bytes32 jobId,uint32 promptTok,uint32 cachedTok,uint32 completionTok,uint128 rateInCached,uint64 issuedAt)`).
@@ -19,6 +35,11 @@ All notable changes to `vorqd` are documented here. The format follows
   `units_in` (the request's canonical byte length) is below its payload size
   less 640 bytes of envelope slack (was 16 bytes a unit plus 4096).
 
+### Fixed
+
+- `sentry-sdk` is pinned below 3: 3.0 dropped `include_local_variables`, and a
+  fresh install crashed at startup with `TypeError: Unknown option`.
+
 ### Added
 
 - Per-window `rate_in_cached` (USD string, at most `rate_in`; default: no discount).
@@ -29,6 +50,9 @@ All notable changes to `vorqd` are documented here. The format follows
 ### Removed
 
 - `provider.max_input_bytes_per_unit`.
+- The `session_http_<status>` failure reason: signing in makes no request.
+- `WalletSigner.sign_nonce` and the `VorqSession` typed data; the signer's
+  sign-in method is `sign_message` (EIP-191).
 
 ## [0.2.0] — 2026-11-18
 

@@ -66,20 +66,19 @@ class Daemon:
         self._client = client
         self._sched = scheduler
         self._ops = ops
+        self._started = False
         self._stopping = False
 
-    async def _healthy(self) -> bool:
-        if self._stopping:
-            return False
-        try:  # reachable includes authenticated
-            await self._sched._coord.token()
-            return True
-        except Exception:
-            return False
+    def _healthy(self) -> bool:
+        # Local state only: a probe that asked the coordinator would turn every
+        # daemon unhealthy on a coordinator redeploy, and a liveness restart would
+        # kill in-flight jobs.
+        return self._started and not self._stopping
 
     async def start(self) -> None:
         await self._ops.start()
         await self._sched.startup()
+        self._started = True
 
     async def run_once(self) -> None:
         await self._sched.run_once()
@@ -130,10 +129,9 @@ def build_daemon(
     coord = CoordinatorClient(client, api_url, signer)
     # The node is the daemon's one chain collaborator: it reads the book, the
     # catalog and the provider directory, relays what this daemon signs and pays
-    # the gas for it. One session, shared with the handshake the coordinator
-    # client already holds — a second handshake for the same wallet would mint a
-    # second token for nothing.
-    node = NodeClient(client, api_url, signer, session=coord)
+    # the gas for it. It shares the coordinator client, so the cached sign-in
+    # header and the provider id read at startup are one object's.
+    node = NodeClient(client, api_url, signer, coordinator=coord)
 
     async def chain_id() -> int:
         return (await node.chain_context()).chain_id
