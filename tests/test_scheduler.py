@@ -1327,6 +1327,26 @@ async def test_one_402_takes_every_model_off_the_book_at_once():
     assert all(b.tripped() for b in sched._breakers.values())
 
 
+async def test_a_402_withdraws_only_the_models_billing_that_account():
+    """One config may serve two hosts: an empty account at one says nothing
+    about the other, whose model keeps its ask."""
+    clock, chain, metrics = Clock(), None, FakeMetrics()
+    other = "model-b:fp8"
+    elsewhere = ModelConfig(
+        model=other, slas={"1h": SlaRate(rate_in="0.2", rate_out="0.6")},
+        backend=BackendConfig(preset="openai-chat", trip_cooldown_s=1800,
+                              params={"base_url": "http://elsewhere/v1", "model": "rt"}))
+    chain = FakeNode([open_text_job("broke")], clock)
+    config = make_config([text_model(MODEL, trip_cooldown_s=1800),
+                          text_model("model-a:fp8", trip_cooldown_s=1800), elsewhere])
+    sched = make_scheduler(config, chain, UnfundedDriver(), clock, metrics)
+    await sched.run_once()
+    await sched.join()
+    assert metrics.fails == ["backend_unfunded"]
+    assert chain.published == [other]
+    assert not sched._breakers[other].tripped()
+
+
 async def test_held_jobs_are_given_back_without_ever_being_submitted():
     """Jobs queued behind the one that met the 402 fail at once, inside the
     grace, instead of each paying a submit to learn the same thing."""

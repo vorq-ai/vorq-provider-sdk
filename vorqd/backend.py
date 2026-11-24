@@ -1655,8 +1655,10 @@ class BackendDriver:
                         delta = choice.get("delta") or {}
                         if delta.get("content"):
                             content.append(delta["content"])
-                        if delta.get("reasoning_content"):
-                            reasoning.append(delta["reasoning_content"])
+                        # Some hosts spell the trace `reasoning`, some send both spellings.
+                        trace = delta.get("reasoning_content") or delta.get("reasoning")
+                        if trace:
+                            reasoning.append(trace)
                         if choice.get("finish_reason"):
                             finish = choice["finish_reason"]
         except httpx.TransportError as exc:

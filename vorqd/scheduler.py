@@ -361,9 +361,14 @@ class Scheduler:
         # A backend that fails job after job is withdrawn from the book, from
         # the job that tripped it, and re-listed after a cooldown.
         self._breakers = {m.model: Breaker.from_backend(m.backend, clock) for m in config.models}
-        # Set by a 402, cleared by the next success: while it is set, a tripped
-        # model's held jobs are given back before they are ever submitted.
-        self._unfunded = False
+        # The upstream account each model bills: its host and key. One config may
+        # serve several hosts, and a 402 is about one account, not the daemon.
+        self._accounts = {m.model: (m.backend.params.get("base_url"), m.backend.params.get("api_key"))
+                          for m in config.models}
+        # Accounts a 402 found empty, each cleared by its next success: while one
+        # is here, its tripped models' held jobs are given back before they are
+        # ever submitted.
+        self._unfunded: set = set()
         # One snapshot on the wire at a time: the sweep and a tripped job's own
         # push would otherwise diff the same book and both pay to withdraw it.
         self._asks_lock = asyncio.Lock()
@@ -1621,12 +1626,13 @@ class Scheduler:
             # finished response at the next boot instead of submitting again.
             self._in_backend.discard(job.job_id)
             breaker = self._breakers[model.model]
-            if not (self._unfunded and breaker.tripped()):
+            account = self._accounts[model.model]
+            if not (account in self._unfunded and breaker.tripped()):
                 # While the account is out of funds and the breaker is open,
                 # only work accepted before the 402 can finish — fresh submits
                 # are refused — so its success says nothing about the balance.
                 breaker.record_success()
-                self._unfunded = False
+                self._unfunded.discard(account)
             self._metrics.on_backend_latency(model.model, self._clock() - started)
 
             if not self._within_sla(job):
@@ -1690,7 +1696,7 @@ class Scheduler:
                 reason = "backend_error"
             self._failed(job, reason, str(exc))
             if isinstance(exc, BackendUnfunded):
-                await self._trip_unfunded()
+                await self._trip_unfunded(model.model)
             elif _backend_at_fault(exc) and self._breakers[model.model].record_failure():
                 await self._withdraw_tripped(model.model)
             await self._report_fail(job, str(exc))
@@ -1870,22 +1876,25 @@ class Scheduler:
         except Exception:
             log.exception("could not withdraw the tripped model's asks now; the next sweep retries")
 
-    async def _trip_unfunded(self) -> None:
-        """The backend account is out of funds: take every model off the book now.
+    async def _trip_unfunded(self, name: str) -> None:
+        """The account `name` bills is out of funds: take its models off the book now.
 
         Funds belong to the account, not to the model whose job met the 402, so
-        every breaker opens together and one snapshot withdraws every ask. Held
+        every model billing that account trips together and one snapshot withdraws
+        their asks; a model served from another host keeps its ask. Held
         jobs not yet accepted upstream are refused at their next admission
         (`_admit`); jobs already accepted keep polling, since the work is paid
-        for there and can still settle. The cooldown re-lists everything, and
-        the first job to meet a 402 again trips it all once more.
+        for there and can still settle. The cooldown re-lists them, and the
+        first job to meet a 402 again trips them all once more.
         """
-        self._unfunded = True
-        opened = [name for name, breaker in self._breakers.items() if breaker.trip()]
+        account = self._accounts[name]
+        self._unfunded.add(account)
+        opened = [n for n, breaker in self._breakers.items()
+                  if self._accounts[n] == account and breaker.trip()]
         if not opened:
             return
-        cooldown = max(b.open_until for b in self._breakers.values()) - self._clock()
-        log.error("backend account out of funds (HTTP 402); every ask withdrawn for %.0fs",
+        cooldown = max(self._breakers[n].open_until for n in opened) - self._clock()
+        log.error("backend account out of funds (HTTP 402); its asks withdrawn for %.0fs",
                   cooldown, extra={"models": opened})
         try:
             await self.sync_asks()
@@ -1980,7 +1989,7 @@ class Scheduler:
         the book: it fails now, inside the grace, instead of meeting the 402.
         """
         while True:
-            if fresh and self._unfunded and self._breakers[name].tripped():
+            if fresh and self._accounts[name] in self._unfunded and self._breakers[name].tripped():
                 raise BackendUnfunded("held while the backend account is out of funds; "
                                       "never submitted")
             wait = throttle.wait_s()

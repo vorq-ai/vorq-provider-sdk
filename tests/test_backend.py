@@ -1261,6 +1261,20 @@ def _stream_driver(handler):
         httpx.AsyncClient(transport=httpx.MockTransport(handler)), be, sleep=no_sleep)
 
 
+async def test_stream_keeps_a_trace_spelled_reasoning_and_takes_one_of_two_spellings():
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse(
+            {"id": "c1", "choices": [{"index": 0, "delta": {"reasoning": "let me "}}]},
+            {"id": "c1", "choices": [{"index": 0, "delta": {"reasoning": "see", "reasoning_content": "see"}}]},
+            {"id": "c1", "choices": [{"index": 0, "delta": {"content": "Paris"}, "finish_reason": "stop"}]},
+            {"id": "c1", "choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 7}},
+            "[DONE]",
+        ))
+
+    result = await _stream_driver(handler).run(text_job(), {"messages": [{"role": "user", "content": "hey"}]})
+    assert result.raw["choices"][0]["message"]["reasoning_content"] == "let me see"
+
+
 async def test_stream_reassembles_the_completion_and_keeps_the_usage_block():
     captured = {}
 

@@ -72,7 +72,7 @@ not there whatever the job asked; any other `4xx` refusal does not.
 ## Stop when the backend account is out of funds
 
 A `402` means the account behind the backend has run out of funds, which no model can work
-around. The first `402` withdraws the asks of **every** model the daemon serves, whatever
+around. The first `402` withdraws the asks of **every** model billing that account (the same `base_url` and `api_key`), whatever
 `trip_after` says. Jobs it holds that the backend has not yet accepted are failed right away,
 inside the fail grace, so the provider's reputation is not affected. Jobs the backend already
 accepted keep running and settle. After `trip_cooldown_s` the models are listed again. If the
