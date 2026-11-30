@@ -78,7 +78,7 @@ from .errors import (
     UploadInvalid,
 )
 from .escrow import ESCROW_KEY_LOST, EscrowRelease, ReleaseRefused
-from .limits import Breaker, RetryPolicy, Throttle, retry_delay
+from .limits import Breaker, RetryPolicy, Throttle, retry_delay, sla_windows
 from .money import format_usd, parse_usd
 from .node import ModelResolver
 from .ops import report_job_failed
@@ -909,8 +909,11 @@ class Scheduler:
             self._recovered = True
             await self._recover_claimed()
         # Every model is polled even when no slot is free: the poll is this
-        # daemon's presence, and `free` is what it reports.
+        # daemon's presence, and `free` is what it reports. A model serving
+        # the sync tier alone has no window to claim a job in.
         for model in self._config.models:
+            if not sla_windows(model.slas):
+                continue
             try:
                 await self._poll_model(model)
             except httpx.HTTPError:
@@ -956,9 +959,11 @@ class Scheduler:
         # cheapest window's floor silently drops bids that window would have
         # accepted — work lost, with no error anywhere. `profitable` still makes
         # the exact per-window decision on every row that comes back.
+        # The sync tier's rates price no job, so they floor nothing here.
+        windows = {w: model.slas[w] for w in sla_windows(model.slas)}
         floor_out = min(
             discounted_units(_atomic_rate(r.rate_out, decimals, model.model, w, "rate_out"), pct)
-            for w, r in model.slas.items()
+            for w, r in windows.items()
         )
         # A window metering no input side accepts a bid paying nothing for it, so
         # one such window opens the input filter for the whole model: an unpriced
@@ -966,7 +971,7 @@ class Scheduler:
         # goes on the wire as no filter at all.
         floor_in = min(
             discounted_units(_atomic_rate(r.rate_in, decimals, model.model, w, "rate_in"), pct)
-            for w, r in model.slas.items()
+            for w, r in windows.items()
         )
 
         # The book is addressed by model **id**, never by name: the order carries
@@ -1620,14 +1625,7 @@ class Scheduler:
             # suspends. The row stays, so a crash during the settle re-polls the
             # finished response at the next boot instead of submitting again.
             self._in_backend.discard(job.job_id)
-            breaker = self._breakers[model.model]
-            account = self._accounts[model.model]
-            if not (account in self._unfunded and breaker.tripped()):
-                # While the account is out of funds and the breaker is open,
-                # only work accepted before the 402 can finish — fresh submits
-                # are refused — so its success says nothing about the balance.
-                breaker.record_success()
-                self._unfunded.discard(account)
+            self.backend_succeeded(model.model)
             self._metrics.on_backend_latency(model.model, self._clock() - started)
 
             if not self._within_sla(job):
@@ -1690,10 +1688,7 @@ class Scheduler:
             else:
                 reason = "backend_error"
             self._failed(job, reason, str(exc))
-            if isinstance(exc, BackendUnfunded):
-                await self._trip_unfunded(model.model)
-            elif _backend_at_fault(exc) and self._breakers[model.model].record_failure():
-                await self._withdraw_tripped(model.model)
+            await self.backend_failed(model.model, exc)
             await self._report_fail(job, str(exc))
         except asyncio.CancelledError:
             # `stop()` suspended this job: its handle stays on record so the
@@ -1854,6 +1849,37 @@ class Scheduler:
                         extra={"job_id": job.job_id})
             attempt += 1
             await self._sleep(delay)
+
+    # -- backend outcomes, shared with the sync endpoint ----------------------
+
+    def limits(self, name: str) -> tuple[Throttle, Breaker, RetryPolicy]:
+        """One model's throttle, breaker and retry policy. The sync endpoint
+        runs its calls under the same three, so a backend's limits bound jobs
+        and sync calls together."""
+        return self._throttles[name], self._breakers[name], self._policies[name]
+
+    def backend_succeeded(self, name: str) -> None:
+        """A backend attempt for ``name`` succeeded: its breaker's streak clears."""
+        breaker = self._breakers[name]
+        account = self._accounts[name]
+        if not (account in self._unfunded and breaker.tripped()):
+            # While the account is out of funds and the breaker is open,
+            # only work accepted before the 402 can finish — fresh submits
+            # are refused — so its success says nothing about the balance.
+            breaker.record_success()
+            self._unfunded.discard(account)
+
+    async def backend_failed(self, name: str, exc: BackendError) -> None:
+        """A backend failure for ``name``: a 402 trips its account, a fault
+        that is the backend's counts toward the breaker, and a trip withdraws."""
+        if isinstance(exc, BackendUnfunded):
+            await self._trip_unfunded(name)
+        elif _backend_at_fault(exc) and self._breakers[name].record_failure():
+            await self._withdraw_tripped(name)
+
+    def slot_freed(self, name: str) -> None:
+        """An in-flight slot for ``name`` freed outside a job (a sync call ended)."""
+        self._wake(name)
 
     async def _withdraw_tripped(self, name: str) -> None:
         """Take a tripped model off the book now, from the job that tripped it.

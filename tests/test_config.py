@@ -1547,3 +1547,65 @@ def test_a_prepare_step_may_loop_but_not_loop_and_branch(tmp_path):
     load_config(write(tmp_path, _with_prepare(step.replace("WHEN", ""))))
     with pytest.raises(ConfigError, match="for_each"):
         load_config(write(tmp_path, _with_prepare(step.replace("WHEN", ", when: input.x"))))
+
+
+# --- the sync tier ------------------------------------------------------------
+
+
+def _sync_yaml(*, backend="preset: openai-chat\n      stream: true", provider_sync="  sync: {port: 8402}\n",
+               slas='"1h": { rate_in: "0.2", rate_out: "0.6" }\n      sync: { rate_in: "0.3", rate_in_cached: "0.1", rate_out: "0.9" }'):
+    return f"""
+provider:
+  box_key: "{'bb' * 32}"
+  capacity: 4
+{provider_sync}models:
+  - model: m:fp8
+    slas:
+      {slas}
+    backend:
+      {backend}
+      base_url: http://r/v1
+      model: rt
+"""
+
+
+def test_a_sync_entry_loads_beside_the_windows():
+    from vorqd.config import load_config_text
+
+    cfg = load_config_text(_sync_yaml())
+    model = cfg.models[0]
+    assert model.sync.rate_in == "0.3" and model.sync.rate_in_cached == "0.1" \
+        and model.sync.rate_out == "0.9"
+    assert cfg.provider.sync.port == 8402
+
+
+def test_a_sync_entry_needs_the_streaming_openai_chat_preset():
+    from vorqd.config import load_config_text
+
+    with pytest.raises(ConfigError, match="preset: openai-chat' with 'stream: true"):
+        load_config_text(_sync_yaml(backend="preset: openai-chat"))
+    with pytest.raises(ConfigError, match="preset: openai-chat' with 'stream: true"):
+        load_config_text(_sync_yaml(backend="preset: openai-responses"))
+
+
+def test_a_sync_entry_needs_provider_sync_and_provider_sync_needs_one():
+    from vorqd.config import load_config_text
+
+    with pytest.raises(ConfigError, match="'sync' is required"):
+        load_config_text(_sync_yaml(provider_sync=""))
+    with pytest.raises(ConfigError, match="no model has a 'sync' entry"):
+        load_config_text(_sync_yaml(slas='"1h": { rate_in: "0.2", rate_out: "0.6" }'))
+    with pytest.raises(ConfigError, match="'port' must be a TCP port"):
+        load_config_text(_sync_yaml(provider_sync="  sync: {port: 0}\n"))
+
+
+def test_the_sync_tier_adds_nothing_to_derived_capacity_or_hold_pace():
+    from vorqd.config import load_config_text
+
+    text = _sync_yaml(backend="preset: openai-chat\n      stream: true\n      concurrency: 3\n"
+                              "      rate_limit: {\"1m\": 1000, \"1h\": 50}")
+    cfg = load_config_text(text.replace("  capacity: 4\n", ""))
+    assert cfg.provider.capacity == 50   # the window at the 1h SLA, not the sync tier
+    only_sync = load_config_text(_sync_yaml(
+        slas='sync: { rate_in: "0.3", rate_out: "0.9" }').replace("  capacity: 4\n", ""))
+    assert only_sync.provider.capacity == 1

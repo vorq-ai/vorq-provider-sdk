@@ -5345,3 +5345,48 @@ async def test_an_unpriced_media_part_is_handed_back():
         owed_extra=10**6)
     assert metrics.fails == ["media_input_refused"]
     assert chain.failed == [job.job_id]
+
+
+# --- the sync tier ------------------------------------------------------------
+
+
+def _sync_model(model=MODEL, *, windows=True, **limits):
+    slas = {"sync": SlaRate(rate_in="0.01", rate_out="0.02", rate_in_cached="0.005")}
+    if windows:
+        slas = {"1h": SlaRate(rate_in="0.2", rate_out="0.6"), **slas}
+    return ModelConfig(model=model, slas=slas, backend=BackendConfig(
+        preset="openai-chat", stream=True, params={"base_url": "http://r/v1", "model": "rt"},
+        **limits))
+
+
+async def test_a_sync_ask_rides_the_same_snapshot_at_sla_zero():
+    clock = Clock()
+    chain = FakeNode([], clock)
+    sched = make_scheduler(make_config([_sync_model()]), chain, FakeDriver(), clock)
+    await sched.sync_asks()
+
+    (snapshot, _), = chain.snapshots
+    assert snapshot["quotes"] == [
+        {"model_id": 7, "sla": 0, "rate_in": "0.01", "rate_out": "0.02", "rate_in_cached": "0.005"},
+        {"model_id": 7, "sla": 3600, "rate_in": "0.2", "rate_out": "0.6", "rate_in_cached": "0.2"},
+    ]
+
+
+async def test_the_poll_floors_and_capacity_ignore_the_sync_tier():
+    """The sync rates are far under the window's, and floor no job query; a job
+    at sla 0 is not one this daemon priced; a sync-only model is never polled."""
+    clock = Clock()
+    chain = FakeNode([], clock)
+    config = make_config([_sync_model(concurrency=2),
+                          _sync_model("model-a:fp8", windows=False, concurrency=5)])
+    sched = make_scheduler(config, chain, FakeDriver(), clock)
+    await sched.run_once()
+
+    (query,), = [chain.job_queries]
+    assert query["model_id"] == 7
+    assert (query["min_rate_in"], query["min_rate_out"]) == (200_000, 600_000)
+    assert query["free"] == 2
+    with pytest.raises(Exception, match="no sla window of 0"):
+        chain.bound.sla_window(MODEL, 0)
+    # The throttle's hold window is the 1h window's, never the sync tier's.
+    assert sched.limits(MODEL)[0].capacity == 2

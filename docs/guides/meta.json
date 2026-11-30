@@ -5,6 +5,7 @@
     "map-a-queue-style-api",
     "serve-responses-and-batch-endpoints",
     "serve-image-and-video-models",
+    "serve-sync-calls",
     "set-prices",
     "respect-backend-rate-limits",
     "deploy-with-docker",

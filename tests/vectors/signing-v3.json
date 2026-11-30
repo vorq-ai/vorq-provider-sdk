@@ -978,6 +978,126 @@
       "digest": "0xee7b1630a2e7d4f32e3e5fb93bbe315b8ab3d88acca8dd83c98cf56693d154e7",
       "signer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
       "signature": "0x6c3f61765ffaa44657592f9800be54103e44513cf3514376aa8fc188ff4ff4935318320e911d8148b2d48160c8faec488f82b4e5a5c439bc21e254138a5b63921b"
+    },
+    {
+      "name": "sync-call",
+      "domain": "job_registry",
+      "typed_data": {
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "SyncCall": [
+            {
+              "name": "owner",
+              "type": "address"
+            },
+            {
+              "name": "provider",
+              "type": "uint32"
+            },
+            {
+              "name": "cap",
+              "type": "uint128"
+            },
+            {
+              "name": "expiry",
+              "type": "uint64"
+            },
+            {
+              "name": "nonce",
+              "type": "bytes32"
+            }
+          ]
+        },
+        "primaryType": "SyncCall",
+        "domain": {
+          "name": "VORQ Jobs",
+          "version": "2",
+          "chainId": 84532,
+          "verifyingContract": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+        },
+        "message": {
+          "owner": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
+          "provider": 1,
+          "cap": "12500",
+          "expiry": 1800259200,
+          "nonce": "0xc03d5935635c978acc4d0c77e4a1a8e95353882edb2558d0f0f1680128fe4ba3"
+        }
+      },
+      "digest": "0x9fc2804e23aec2c4f0a6e07d3ee5f2c4a15ff7948bff8154cb60d7142ee7a905",
+      "signer": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
+      "signature": "0x9f596d37963c587ac285c1024af79dd8abaabdaccf9a92ca1882311ca8f09ad41cfa1464ce38d06ef63a425dadbdfc2a374d9690c64354e53ee474ba7aa73df61c"
+    },
+    {
+      "name": "sync-key",
+      "domain": "job_registry",
+      "typed_data": {
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "SyncKey": [
+            {
+              "name": "owner",
+              "type": "address"
+            },
+            {
+              "name": "key",
+              "type": "address"
+            },
+            {
+              "name": "expiry",
+              "type": "uint64"
+            }
+          ]
+        },
+        "primaryType": "SyncKey",
+        "domain": {
+          "name": "VORQ Jobs",
+          "version": "2",
+          "chainId": 84532,
+          "verifyingContract": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+        },
+        "message": {
+          "owner": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
+          "key": "0x1431F928e1964D24A9F0d492eB3f63ab6290085d",
+          "expiry": 1800259200
+        }
+      },
+      "digest": "0x28585646a65a8531c9756abb72cfd81665365315df5188f79ca4684be1819746",
+      "signer": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
+      "signature": "0x27c90355b99849c96c2d1c8d9079f9d219d0141655fc59b492ee19cf600e0ef0526f266ceff239a1b6b936b1a0d14c2fa05df1f746f661bb5df14df56ceeadb61b"
     }
   ]
 }

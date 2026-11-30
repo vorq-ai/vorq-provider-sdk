@@ -541,3 +541,29 @@ async def test_an_open_bid_the_escrow_will_not_serve_is_refused_under_its_own_co
     assert stack.failed["job_id"] == stack.job["job_id"]
     assert stack.job["state"] == 3   # Cancelled: refunded now, not at SLA expiry
     await daemon.shutdown()
+
+
+async def test_a_sync_tier_starts_its_endpoint_with_the_daemon_and_stops_with_it():
+    """The endpoint opens after startup (a call names its model by catalog id),
+    publishes its ask at sla 0 beside the window, and closes on shutdown."""
+    from vorqd.config import SyncConfig
+
+    stack = FakeStack()
+    config = make_config()
+    model = config.models[0]
+    config = replace(config, provider=replace(config.provider, sync=SyncConfig(port=0)),
+                     models=[replace(model, slas={**model.slas, "sync": SlaRate(rate_in="0.3", rate_out="0.9")},
+                                     backend=replace(model.backend, stream=True))])
+    daemon = build_daemon(config, transport=httpx.MockTransport(stack.handler), clock=lambda: 1001.0)
+    stack.box_public_key = daemon._sched._cipher.public_key
+    daemon._sync_server._config.host = "127.0.0.1"
+    await daemon.start()
+    try:
+        assert {q["sla"] for q in live_quotes(stack)} == {0, SLA_SECS}
+        async with httpx.AsyncClient() as client:
+            listing = await client.get(f"http://127.0.0.1:{daemon._sync_server.port}/v1/models")
+        assert [(m["id"], m["model_id"]) for m in listing.json()["data"]] == [(MODEL, MODEL_ID)]
+    finally:
+        await daemon.shutdown()
+    assert live_quotes(stack) == []
+    assert daemon._sync_server._server is None

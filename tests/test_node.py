@@ -17,7 +17,7 @@ import pytest
 from eth_account import Account
 from eth_account.messages import encode_defunct
 
-from tests.conftest import json_response, mock_transport, req_form, req_json
+from tests.conftest import error_response, json_response, mock_transport, req_form, req_json
 from vorqd._crypto import WalletSigner
 from vorqd.config import BackendConfig, ModelConfig, ProviderConfig, SlaRate, VorqdConfig
 from vorqd.errors import (
@@ -998,3 +998,64 @@ def test_the_inline_threshold_fills_the_body_exactly() -> None:
     # Counted the way the encoder counts, not approximated.
     for n in (0, 1, 2, 3, 61, 1024):
         assert base64_length(n) == len(base64.b64encode(b"\0" * n))
+
+
+# --------------------------------------------------------------------------- #
+# The sync doors
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_sync_hold_is_signed_in_and_carries_the_callers_payment_verbatim() -> None:
+    n = node(**{"POST /sync/holds": json_response(201, {
+        "id": "h-1", "owner": "0xowner", "lock": "0.5", "expires_at": 1800001800})})
+    hold = await n.client().sync_hold(21, 300, 64, "Y2FsbGVy")
+
+    signed_in(n.last)
+    assert json.loads(n.last.content) == {"payment": "Y2FsbGVy", "model_id": 21,
+                                          "units_in": 300, "units_out": 64}
+    assert (hold.id, hold.owner, hold.lock, hold.expires_at) == ("h-1", "0xowner", "0.5", 1800001800)
+
+
+async def test_a_sync_hold_without_payment_omits_it_and_its_402_is_a_typed_refusal() -> None:
+    from vorqd.errors import SyncRefused
+
+    body = {"error": {"type": "invalid_request_error", "code": "payment_required",
+                      "message": "PAYMENT-SIGNATURE header is required", "param": "payment"},
+            "accepts": [{"scheme": "vorq-balance"}]}
+    n = node(**{"POST /sync/holds": json_response(402, body)})
+    with pytest.raises(SyncRefused) as info:
+        await n.client().sync_hold(21, 300, 64, None)
+    assert json.loads(n.last.content) == {"model_id": 21, "units_in": 300, "units_out": 64}
+    assert (info.value.status, info.value.code, info.value.body) == (402, "payment_required", body)
+
+
+async def test_a_sync_charge_is_signed_in_and_a_4xx_is_a_typed_refusal() -> None:
+    from vorqd.errors import SyncRefused
+
+    n = node(**{"POST /sync/holds/h-1/charge": json_response(200, {
+        "id": "h-1", "charge": "0.01", "fee": "0.0001", "released": "0.49"})})
+    answer = await n.client().sync_charge("h-1", prompt_tok=40, cached_tok=8, completion_tok=9,
+                                          rate_in_cached=None)
+    signed_in(n.last)
+    assert json.loads(n.last.content) == {"prompt_tok": 40, "cached_tok": 8, "completion_tok": 9,
+                                          "rate_in_cached": None}
+    assert answer["charge"] == "0.01"
+
+    n = node(**{"POST /sync/holds/h-1/charge": error_response(409, "state_conflict",
+                                                              code="hold_expired")})
+    with pytest.raises(SyncRefused) as info:
+        await n.client().sync_charge("h-1", prompt_tok=0, cached_tok=0, completion_tok=0,
+                                     rate_in_cached=None)
+    assert (info.value.status, info.value.code) == (409, "hold_expired")
+
+    n = node(**{"POST /sync/holds/h-1/charge": json_response(503, {})})
+    with pytest.raises(httpx.HTTPStatusError):
+        await n.client().sync_charge("h-1", prompt_tok=0, cached_tok=0, completion_tok=0,
+                                     rate_in_cached=None)
+
+
+def test_the_resolver_puts_the_sync_tier_at_sla_zero_and_no_job_window() -> None:
+    r = resolver({"org/e2ee-model:fp8": {"1h": "0.6", "sync": "0.9"}})
+    assert (r.sla_secs("sync"), r.sla_secs("1h")) == (0, 3600)
+    with pytest.raises(UnknownModel):
+        r.sla_window("org/e2ee-model:fp8", 0)

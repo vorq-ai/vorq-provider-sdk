@@ -16,7 +16,7 @@ from pathlib import Path
 import yaml
 
 from .errors import ConfigError
-from .limits import Throttle, window_seconds
+from .limits import SYNC, Throttle, sla_windows, window_seconds
 from .reasoning import extract_default_effort, resolve_reasoning
 from .money import parse_usd
 
@@ -218,6 +218,11 @@ class ModelConfig:
         """The backend this model is served through at ``sla``."""
         return self.sla_backends.get(sla, self.backend)
 
+    @property
+    def sync(self) -> SlaRate | None:
+        """The sync tier's rates, or ``None`` when the model serves no sync calls."""
+        return self.slas.get(SYNC)
+
 
 #: The job registry's own ``FAIL_GRACE``, in seconds, mirrored here.
 #:
@@ -229,6 +234,12 @@ class ModelConfig:
 #: test that fails when they drift.
 FAIL_GRACE_SECONDS = 300
 
+
+@dataclass(frozen=True)
+class SyncConfig:
+    """The sync endpoint: plain HTTP on ``port``; TLS is the host's."""
+
+    port: int
 
 
 @dataclass(frozen=True)
@@ -268,6 +279,8 @@ class ProviderConfig:
     #: :func:`_build_bid_filter`. Empty by default: the daemon then asks for
     #: whatever its own floor and free capacity allow, and nothing further.
     bid_filter: dict = field(default_factory=dict)
+    #: The sync endpoint, set exactly when a model has a ``sync`` entry in ``slas``.
+    sync: SyncConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -378,7 +391,33 @@ def _build_provider(d, *, confidential: bool, models) -> ProviderConfig:
         state_db=str(d.get("state_db") or "vorqd-state.sqlite"),
         pricing=_build_pricing(d.get("pricing")),
         bid_filter=_build_bid_filter(d.get("bid_filter")),
+        sync=_build_sync(d.get("sync"), models),
     )
+
+
+def _build_sync(d, models) -> SyncConfig | None:
+    """``provider.sync``: required exactly when a model has a ``sync`` entry."""
+    serving = [m.model for m in models if m.sync is not None]
+    if d is None:
+        if serving:
+            raise ConfigError(
+                f"provider: 'sync' is required — model {serving[0]!r} has a 'sync' entry in "
+                "'slas', and the endpoint that serves it needs a port"
+            )
+        return None
+    if not serving:
+        raise ConfigError("provider.sync: no model has a 'sync' entry in 'slas'; remove the block")
+    if not isinstance(d, dict):
+        raise ConfigError("provider.sync: must be a mapping")
+    unknown = sorted(set(d) - {"port"})
+    if unknown:
+        raise ConfigError(f"provider.sync: unknown key(s): {', '.join(repr(k) for k in unknown)}")
+    port = d.get("port")
+    if isinstance(port, str) and port.strip().isdigit():
+        port = int(port)                  # `env:` resolves to a string
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ConfigError("provider.sync: 'port' must be a TCP port number (1-65535)")
+    return SyncConfig(port=port)
 
 
 def _derived_capacity(models) -> int:
@@ -386,10 +425,13 @@ def _derived_capacity(models) -> int:
 
     Each entry's share is its `rate_limit` window at its shortest SLA, else its
     `concurrency`. An entry with neither could hold anything, so the operator
-    has to say.
+    has to say. An entry serving the sync tier alone holds no jobs and adds
+    nothing.
     """
     total = 0
     for m in models:
+        if not sla_windows(m.slas):
+            continue
         share = Throttle.from_model(m).capacity
         if share is None:
             raise ConfigError(
@@ -509,7 +551,7 @@ def _build_model(d) -> ModelConfig:
         )
     slas = _build_slas(d.get("slas"), name)
     _check_hold_pace(backend, slas, name)
-    return ModelConfig(
+    model = ModelConfig(
         model=name,
         slas=slas,
         backend=backend,
@@ -518,6 +560,14 @@ def _build_model(d) -> ModelConfig:
         load=_build_load(d.get("load"), name, backend=backend),
         sla_backends=_build_sla_backends(d.get("sla_backends"), backend_block, name, slas),
     )
+    if model.sync is not None:
+        served = model.backend_for(SYNC)
+        if served.preset != "openai-chat" or not served.stream:
+            raise ConfigError(
+                f"model {name!r}: the 'sync' tier streams the upstream through to the caller, "
+                "so it needs 'preset: openai-chat' with 'stream: true'"
+            )
+    return model
 
 
 def _check_hold_pace(backend: BackendConfig, slas: dict, model: str) -> None:
@@ -525,9 +575,10 @@ def _check_hold_pace(backend: BackendConfig, slas: dict, model: str) -> None:
     promise the daemon would break: the window at the shortest SLA is what the
     entry may hold, so every shorter window must be able to start that many
     attempts inside the SLA. Refused at load, naming both windows."""
-    if not slas or not backend.rate_limit:
+    windows = sla_windows(slas)
+    if not windows or not backend.rate_limit:
         return
-    sla_w = min(slas, key=window_seconds)
+    sla_w = min(windows, key=window_seconds)
     sla_s = window_seconds(sla_w)
     hold = backend.rate_limit.get(sla_w)
     if hold is None:

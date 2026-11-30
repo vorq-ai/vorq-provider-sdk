@@ -2710,3 +2710,108 @@ async def test_openai_batch_a_refused_create_deletes_the_uploaded_input():
     with pytest.raises(BackendUnfunded):
         await _batch_driver(handler).run(batch_job(), {"input": "hi"})
     assert log == [("POST", "/v1/files"), ("POST", "/v1/batches"), ("DELETE", "/v1/files/file_in")]
+
+
+# --- openai-chat preset: the sync pass-through ---------------------------------
+
+
+_TOOL_EVENTS = (
+    {"id": "c9", "object": "chat.completion.chunk", "created": 7, "model": "rt",
+     "choices": [{"index": 0, "delta": {"role": "assistant", "content": None,
+                                        "tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                                        "function": {"name": "get_weather", "arguments": ""}}]}}]},
+    {"id": "c9", "choices": [{"index": 0, "delta": {"tool_calls": [
+        {"index": 0, "function": {"arguments": "{\"city\":"}}]}}]},
+    {"id": "c9", "choices": [{"index": 0, "delta": {"tool_calls": [
+        {"index": 0, "function": {"arguments": "\"Paris\"}"}}]}, "finish_reason": "tool_calls"}]},
+    {"id": "c9", "choices": [], "usage": {"prompt_tokens": 30, "completion_tokens": 12,
+                                          "prompt_tokens_details": {"cached_tokens": 8}}},
+    "[DONE]",
+)
+
+
+class _Pieces(httpx.AsyncByteStream):
+    """A body read seven bytes at a time, so events straddle reads."""
+
+    def __init__(self, raw: bytes) -> None:
+        self._raw = raw
+
+    async def __aiter__(self):
+        for i in range(0, len(self._raw), 7):
+            yield self._raw[i:i + 7]
+
+
+def _tool_stream_handler(captured):
+    def handler(req: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(req.content)
+        raw = b": keep-alive\n\n" + _sse(*_TOOL_EVENTS)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              stream=_Pieces(raw))
+    return handler
+
+
+async def test_the_sync_stream_passes_tool_call_chunks_through_byte_identical():
+    captured = {}
+    driver = _stream_driver(_tool_stream_handler(captured))
+    stream = driver.chat_stream({"model": "m", "messages": [{"role": "user", "content": "hi"}],
+                                 "tools": [{"type": "function", "function": {"name": "get_weather"}}]},
+                                units_out=64, call={"id": "h1", "owner": "0xabc"})
+    events = [e async for e in stream.events()]
+
+    # Every data event, byte for byte as the upstream wrote it; the comment is no chunk.
+    assert b"".join(events) == _sse(*_TOOL_EVENTS)
+    assert stream.usage == {"prompt_tokens": 30, "completion_tokens": 12,
+                            "prompt_tokens_details": {"cached_tokens": 8}}
+    assert captured["body"]["tools"][0]["function"]["name"] == "get_weather"
+
+
+async def test_the_sync_stream_forces_the_output_ceiling_and_asks_for_usage():
+    captured = {}
+    driver = _stream_driver(_tool_stream_handler(captured))
+    stream = driver.chat_stream({"model": "m", "messages": [{"role": "user", "content": "hi"}],
+                                 "max_tokens": 64, "max_completion_tokens": 9000, "stream": False},
+                                units_out=64, call={"id": "h1", "owner": "0xabc"})
+    _ = [e async for e in stream.events()]
+
+    body = captured["body"]
+    assert body["max_tokens"] == 64 and "max_completion_tokens" not in body
+    assert body["stream"] is True and body["stream_options"] == {"include_usage": True}
+    assert body["model"] == "runtime-model"
+
+
+async def test_the_sync_stream_assembles_one_completion_with_its_tool_calls():
+    stream = _stream_driver(_tool_stream_handler({})).chat_stream(
+        {"messages": [{"role": "user", "content": "hi"}]}, units_out=64, call={"id": "h1", "owner": "0x"})
+    _ = [e async for e in stream.events()]
+
+    done = stream.completion()
+    assert done["id"] == "c9" and done["object"] == "chat.completion"
+    choice = done["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"] == {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "call_1", "type": "function",
+         "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}}]}
+    assert done["usage"]["completion_tokens"] == 12
+
+
+async def test_a_sync_stream_without_a_usage_block_is_not_an_error():
+    def handler(req):
+        return httpx.Response(200, content=_sse(
+            {"id": "c1", "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}]},
+            "[DONE]"))
+
+    stream = _stream_driver(handler).chat_stream({"messages": [{"role": "user", "content": "hi"}]},
+                                                 units_out=8, call={"id": "h", "owner": "0x"})
+    assert len([e async for e in stream.events()]) == 2
+    assert stream.usage is None
+
+
+async def test_a_refused_sync_stream_classifies_like_a_job():
+    def handler(req):
+        return httpx.Response(503, text="busy")
+
+    stream = _stream_driver(handler).chat_stream({"messages": []}, units_out=8,
+                                                 call={"id": "h", "owner": "0x"})
+    with pytest.raises(BackendError) as info:
+        _ = [e async for e in stream.events()]
+    assert info.value.retryable

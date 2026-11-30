@@ -15,6 +15,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -1685,6 +1686,31 @@ class BackendDriver:
             final["usage"] = usage
         return final
 
+    def chat_stream(self, input: dict, *, units_out: int, call: dict,
+                    timeout_s: float | None = None) -> "ChatStream":
+        """One streamed chat completion for a sync caller, passed through.
+
+        The body is the job body (:meth:`_openai_chat_body`: the served schema,
+        the effort ladder, the operator's params) with ``max_tokens`` forced to
+        ``units_out`` — the caller's own output caps are consumed here, so the
+        lock the coordinator took is a true ceiling — and the usage block asked
+        for on the final chunk. ``call`` stands in for the job in header
+        templates (``{job.id}``, ``{job.owner}``). Nothing is sent until the
+        stream is iterated, so each attempt is a fresh request.
+        """
+        m = self.mapping
+        input = {k: v for k, v in input.items() if k not in _SYNC_CONSUMED}
+        body = self._openai_chat_body(input, _Ceiling(units_out), m.params)
+        body["stream"] = True
+        body["stream_options"] = {"include_usage": True}
+        headers = m.request["headers"]
+        if m.params.get("headers"):
+            ctx = {"input": input, "job": {**call, "units_out": units_out, "modality": "text"},
+                   **m.params}
+            headers = {**headers, **_render_request(m.params["headers"], ctx)}
+        timeout = httpx.Timeout(timeout_s, connect=10.0) if timeout_s is not None else None
+        return ChatStream(self, m.request["url"], headers, body, timeout)
+
     async def _poll(self, poll: dict, submit: dict | None, ctx: dict, *, timeout=None,
                     sla: float | None = None, handle: str | None = None) -> dict:
         """Wait for a submitted job to finish.
@@ -1814,3 +1840,154 @@ class BackendDriver:
             return resp.status_code < 400
         except httpx.TransportError:
             return False
+
+
+# -- sync pass-through ---------------------------------------------------------
+
+#: The request keys the sync endpoint consumes itself: streaming is the
+#: endpoint's to answer, and the output caps become the forced ceiling.
+_SYNC_CONSUMED = frozenset({"stream", "stream_options", "max_tokens", "max_completion_tokens"})
+
+#: The end of one SSE event, in any of the three line-ending spellings.
+_EVENT_END = re.compile(rb"\r\n\r\n|\n\n|\r\r")
+_LINE_END = re.compile(rb"\r\n|\r|\n")
+
+
+@dataclass(frozen=True)
+class _Ceiling:
+    """What the chat body builder reads off a job: the output ceiling."""
+
+    units_out: int
+
+
+class ChatStream:
+    """One upstream streamed chat completion, passed through to a sync caller.
+
+    :meth:`events` yields every SSE data event as the bytes it arrived as —
+    tool-call deltas, the usage chunk and ``[DONE]`` included. An event with no
+    data line (a keep-alive comment) is no chunk and is not passed on. While
+    iterating it keeps ``usage`` (the last usage block seen) and assembles the
+    completion a non-streaming caller is answered with (:meth:`completion`).
+
+    Raised as :class:`BackendError`, classified as the job path classifies: a
+    refused status, a transport fault, an unreadable chunk, an error chunk and a
+    stream that ends with neither a finish reason nor ``[DONE]``. A complete
+    stream without a usage block is not an error here: ``usage`` stays ``None``
+    and the caller charges nothing. Nothing from a chunk is ever logged.
+    """
+
+    def __init__(self, driver: BackendDriver, url: str, headers: dict, body: dict, timeout) -> None:
+        self._driver = driver
+        self._url = url
+        self._headers = headers
+        self._body = body
+        self._timeout = timeout
+        self.usage: dict | None = None
+        self.finished = False
+        self._done = False
+        self._head: dict = {}
+        self._content: list[str] = []
+        self._reasoning: list[str] = []
+        self._tools: dict[int, dict] = {}
+        self._finish = None
+
+    @property
+    def body(self) -> dict:
+        """The request sent upstream."""
+        return self._body
+
+    async def events(self):
+        kwargs: dict = {"headers": self._headers, "json": self._body}
+        if self._timeout is not None:
+            kwargs["timeout"] = self._timeout
+        url = self._url
+        try:
+            async with self._driver._client.stream("POST", url, **kwargs) as resp:
+                if resp.status_code >= 400:
+                    text = (await resp.aread())[:300].decode(errors="replace")
+                    self._driver._refuse(resp.status_code, resp.headers.get("Retry-After"), url, text)
+                buf = b""
+                async for piece in resp.aiter_bytes():
+                    buf += piece
+                    while (end := _EVENT_END.search(buf)) is not None:
+                        event, buf = buf[:end.end()], buf[end.end():]
+                        if self._absorb(event):
+                            yield event
+                        if self._done:
+                            return
+        except httpx.TransportError as exc:
+            log.warning("backend stream broke (%s): %s", type(exc).__name__, url)
+            raise BackendError("the backend stream broke", retryable=True) from exc
+        if not self.finished:
+            log.warning("backend stream ended early (no finish reason, no [DONE]): %s", url)
+            raise BackendError("the backend closed the stream early", retryable=True)
+
+    def _absorb(self, event: bytes) -> bool:
+        """Read one event into the assembly; ``False`` for one that carries no data."""
+        lines = [line for line in _LINE_END.split(event) if line.startswith(b"data:")]
+        if not lines:
+            return False
+        data = b"\n".join(line[6:] if line.startswith(b"data: ") else line[5:] for line in lines)
+        if data.strip() == b"[DONE]":
+            self._done = self.finished = True
+            return True
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            log.warning("backend stream carried an unreadable chunk: %s", self._url)
+            raise BackendError("the backend stream was unreadable", retryable=True) from None
+        if not isinstance(chunk, dict):
+            return True
+        if "error" in chunk and "choices" not in chunk:
+            log.warning("backend failed mid-stream: %s", self._url)
+            raise BackendError("the backend failed mid-stream", retryable=True)
+        if not self._head:
+            self._head = {k: chunk[k] for k in ("id", "created", "model", "system_fingerprint")
+                          if k in chunk}
+        if chunk.get("usage"):
+            self.usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta") or {}
+            if delta.get("content"):
+                self._content.append(delta["content"])
+            trace = delta.get("reasoning_content") or delta.get("reasoning")
+            if trace:
+                self._reasoning.append(trace)
+            for call in delta.get("tool_calls") or []:
+                if isinstance(call, dict):
+                    self._tool_delta(call)
+            if choice.get("finish_reason"):
+                self._finish = choice["finish_reason"]
+                self.finished = True
+        return True
+
+    def _tool_delta(self, call: dict) -> None:
+        index = call.get("index", len(self._tools))
+        slot = self._tools.setdefault(
+            index, {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+        if call.get("id"):
+            slot["id"] = call["id"]
+        if call.get("type"):
+            slot["type"] = call["type"]
+        fn = call.get("function") or {}
+        if fn.get("name"):
+            slot["function"]["name"] += fn["name"]
+        if fn.get("arguments"):
+            slot["function"]["arguments"] += fn["arguments"]
+
+    def completion(self) -> dict:
+        """The streamed answer as one ``chat.completion`` object, tool calls intact."""
+        tools = [self._tools[i] for i in sorted(self._tools)]
+        message: dict = {"role": "assistant",
+                         "content": "".join(self._content) if self._content or not tools else None}
+        if self._reasoning:
+            message["reasoning_content"] = "".join(self._reasoning)
+        if tools:
+            message["tool_calls"] = tools
+        final: dict = {**self._head, "object": "chat.completion",
+                       "choices": [{"index": 0, "message": message, "finish_reason": self._finish}]}
+        if self.usage is not None:
+            final["usage"] = self.usage
+        return final

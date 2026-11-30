@@ -26,12 +26,15 @@ from .config import DEFAULT_CONFIG_PATH, VorqdConfig, load_config, load_config_t
 from .coordinator import CoordinatorClient
 from .errors import ConfigError
 from .escrow import HttpEscrowRelease
+from .limits import SYNC
 from .node import NodeClient
 from .ops import Metrics, OpsServer, configure_error_reporting, configure_logging
 from .opsig import OpSigner
 from .pricing import LoadMonitor, LoadProbe, NullLoadMonitor
 from .scheduler import Scheduler
+from .serve import SyncServer
 from .state import InflightStore
+from .sync import SyncService
 
 
 #: The daemon's one HTTP client speaks to two kinds of door, and httpx's default
@@ -61,11 +64,14 @@ HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=900.0, pool=10.0)
 
 
 class Daemon:
-    def __init__(self, config: VorqdConfig, client: httpx.AsyncClient, scheduler: Scheduler, ops: OpsServer):
+    def __init__(self, config: VorqdConfig, client: httpx.AsyncClient, scheduler: Scheduler, ops: OpsServer,
+                 sync: SyncService | None = None, sync_server: SyncServer | None = None):
         self._config = config
         self._client = client
         self._sched = scheduler
         self._ops = ops
+        self._sync = sync
+        self._sync_server = sync_server
         self._started = False
         self._stopping = False
 
@@ -78,6 +84,9 @@ class Daemon:
     async def start(self) -> None:
         await self._ops.start()
         await self._sched.startup()
+        # After startup: a sync call names its model by catalog id.
+        if self._sync_server is not None:
+            await self._sync_server.start()
         self._started = True
 
     async def run_once(self) -> None:
@@ -107,6 +116,12 @@ class Daemon:
                 await self._sched.shutdown()
             except Exception:
                 pass
+        # With the sync asks withdrawn no new hold is granted; the calls under
+        # way stream to their end and are charged.
+        if self._sync_server is not None:
+            await self._sync_server.stop()
+        if self._sync is not None:
+            await self._sync.join()
         await self._sched.join()  # let in-flight jobs settle
         self._sched.close()
         await self._ops.stop()
@@ -194,7 +209,15 @@ def build_daemon(
     scheduler = Scheduler(config, node, coord, drivers, metrics, ops=OpSigner(signer),
                           clock=clock, http=client, cipher=cipher, evidence=evidence, blobs=blobs,
                           escrow=escrow, load=load, store=store, sla_drivers=sla_drivers)
-    daemon = Daemon(config, client, scheduler, ops=None)  # type: ignore[arg-type]
+    sync = sync_server = None
+    if config.provider.sync is not None:
+        sync = SyncService(config, node, scheduler, {
+            m.model: sla_drivers.get((m.model, SYNC)) or drivers[m.model]
+            for m in config.models if m.sync is not None
+        })
+        sync_server = SyncServer(sync, config.provider.sync.port)
+    daemon = Daemon(config, client, scheduler, ops=None,  # type: ignore[arg-type]
+                    sync=sync, sync_server=sync_server)
     daemon._ops = OpsServer(metrics, daemon._healthy, config.provider.metrics_port)
     return daemon
 

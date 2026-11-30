@@ -32,7 +32,7 @@ models:
 | `api_url` | `https://api.vorq.co` | Base URL of the VORQ coordinator. Its host is the sign-in domain, so it must be a dotted host name, an IPv4 address or `localhost`. |
 | `wallet_key` | `$VORQ_WALLET_KEY` | Operator wallet private key (secp256k1, hex). Signs the sign-in header and every operation. The daemon exits if no key is available. |
 | `box_key` | required; forbidden when confidential | Curve25519 private key (64 hex characters) that opens designated payloads. Its public half must match your provider record. Must be absent when any model sets `confidential: true`. |
-| `capacity` | derived | Jobs the daemon requests to hold at once; a positive integer. Unset, it is the sum over models of each entry's `rate_limit` window at its shortest SLA, else its `concurrency`; an entry with neither makes it required. |
+| `capacity` | derived | Jobs the daemon requests to hold at once; a positive integer. Unset, it is the sum over models of each entry's `rate_limit` window at its shortest SLA, else its `concurrency`; an entry with neither makes it required. An entry that serves only the `sync` tier adds nothing. |
 | `metrics_port` | `9090` | Port of the ops server (`/healthz`, `/metrics`), bound on all interfaces. |
 | `log_level` | `info` | `debug`, `info`, `warn` or `error`. |
 | `poll_interval_s` | `5` | Seconds between poll sweeps. |
@@ -42,6 +42,7 @@ models:
 | `escrow_url` | `api_url` | Base URL of the escrow that releases payload keys for open bids. |
 | `pricing` | off | Private acceptance floor. See [pricing](#pricing). |
 | `bid_filter.min_age_s` | none | Accepted for compatibility and ignored, with a warning at startup. |
+| `sync.port` | required with a `sync` tier | Port of the [sync endpoint](../guides/serve-sync-calls.md), plain HTTP on all interfaces. Required exactly when a model has a `sync` entry in `slas`, and refused otherwise. |
 
 There is no provider id key: the daemon learns its id at sign-in.
 
@@ -83,7 +84,13 @@ Each item of `models`:
   refused. A rate with more fraction digits than the payment token's decimals is refused when
   the daemon reads the chain, never rounded.
 - One ask is published per window. The rates are also the claim floor for that window.
-- At most 64 asks (windows across all models) fit in one ask book.
+- The key `sync` is not a window: it prices calls on the daemon's own
+  [sync endpoint](../guides/serve-sync-calls.md) and is published as an ask at `sla: 0`.
+  It takes the same three rates, needs the model served through `preset: openai-chat` with
+  `stream: true`, and needs `provider.sync`. Its rates floor no job, and it adds nothing to
+  derived `capacity` or to the hold budget of `rate_limit`. Its `rate_in_cached` is sent with
+  each charge.
+- At most 64 asks (windows and `sync` entries across all models) fit in one ask book.
 
 ### load
 
@@ -129,7 +136,7 @@ These keys are valid on every `backend` block, preset or raw.
 | `retry_backoff_s` | `30` | First retry delay, doubling after each retry. A `429`'s `Retry-After` (in seconds) wins when longer. Positive number. |
 | `retry_backoff_max_s` | `900` | Ceiling on one delay. Must be at least `retry_backoff_s`. |
 | `timeout_s` | remaining SLA budget | Read timeout of one attempt, never beyond `deadline − safety_margin_s`. With `stream: true`, the longest silence between chunks. |
-| `concurrency` | unbounded | Most requests in flight for this model. Positive integer. |
+| `concurrency` | unbounded | Most requests in flight for this model, jobs and sync calls together. Positive integer. |
 | `rate_limit` | none | Map of window to the most attempts started in it, retries included. The window equal to the shortest SLA is also how many jobs the entry may hold. The loader refuses a hold budget that the shorter windows cannot start inside the SLA. |
 | `trip_after` | `3` | Consecutive jobs failed with the backend at fault before the model's asks are withdrawn. `0` disables. |
 | `trip_cooldown_s` | `60` | Seconds the model stays withdrawn after tripping. Positive number. |
@@ -157,6 +164,9 @@ message naming the key and model on the first violation. Beyond the types and ra
   `handle`.
 - `max_polls` is a positive integer.
 - `stream` is a boolean and `true` only on `openai-chat`.
+- A `sync` entry in `slas` needs `preset: openai-chat` with `stream: true` (on its
+  `sla_backends` patch when it has one) and `provider.sync`; `provider.sync` needs a `sync`
+  entry.
 - `headers` on a preset is a string map and is refused on `openai-batch`.
 - `service_tier` is `flex` or `priority`; `completion_window` is a non-empty string;
   `endpoint` starts with `/`.

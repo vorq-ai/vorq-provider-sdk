@@ -40,10 +40,11 @@ from .errors import (
     NotRegisteredError,
     OpRefused,
     OpRejected,
+    SyncRefused,
     UnknownModel,
     UploadInvalid,
 )
-from .limits import window_seconds
+from .limits import SYNC, sla_windows, window_seconds
 from .money import format_usd, parse_usd
 from .siwx import SIWX_HEADER
 from .types import ChainContext, EvmJob
@@ -78,9 +79,29 @@ def sla_window_seconds(window: str) -> int:
         raise ValueError(f"sla {exc}") from None
 
 
+#: The wall on one sync door call. A hold sits in front of a caller's first
+#: byte, so a coordinator that does not answer inside it is unreachable.
+SYNC_DOOR_TIMEOUT = httpx.Timeout(10.0)
+
+
 # --------------------------------------------------------------------------- #
 # Answers
 # --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class SyncHold:
+    """``POST /sync/holds`` answered ``201``: the lock the coordinator took."""
+
+    id: str
+    owner: str
+    lock: str
+    expires_at: int
+
+    @classmethod
+    def from_wire(cls, d: dict) -> "SyncHold":
+        return cls(id=str(d["id"]), owner=str(d["owner"]), lock=str(d["lock"]),
+                   expires_at=int(d["expires_at"]))
 
 
 @dataclass(frozen=True)
@@ -197,7 +218,7 @@ class ModelResolver:
             names[entry.model_id] = entry.name
             enabled[model.model] = entry.enabled
             reverse: dict[int, str] = {}
-            for window in model.slas:
+            for window in sla_windows(model.slas):
                 try:
                     secs = sla_window_seconds(window)
                 except ValueError as exc:
@@ -228,8 +249,8 @@ class ModelResolver:
         return dict(self._ids)
 
     def sla_secs(self, window: str) -> int:
-        """A config window as the ``uint32`` the chain carries."""
-        return sla_window_seconds(window)
+        """A config window as the ``uint32`` the chain carries; the sync tier is ``0``."""
+        return 0 if window == SYNC else sla_window_seconds(window)
 
     def sla_window(self, model: str, secs: int) -> str:
         """A job's ``sla_secs`` back to **this model's** own window spelling."""
@@ -589,6 +610,38 @@ class NodeClient:
         resp.raise_for_status()
         return resp.json()
 
+    # -- sync doors -------------------------------------------------------- #
+
+    async def sync_hold(self, model_id: int, units_in: int, units_out: int,
+                        payment: str | None) -> SyncHold:
+        """Ask the coordinator to lock a sync call's ceiling against the caller's balance.
+
+        ``payment`` is the caller's ``PAYMENT-SIGNATURE`` value, verbatim, or
+        ``None`` without one (the coordinator then answers the ``402``); the
+        coordinator verifies it and prices the lock. A ``4xx`` raises
+        :class:`SyncRefused` carrying the answer as sent; a ``5xx`` and a
+        transport fault propagate as ``httpx`` errors.
+        """
+        body = {"model_id": int(model_id), "units_in": int(units_in), "units_out": int(units_out)}
+        if payment is not None:
+            body["payment"] = payment
+        resp = await self._authed("POST", "/sync/holds", timeout=SYNC_DOOR_TIMEOUT, json=body)
+        _sync_refusal(resp)
+        return SyncHold.from_wire(resp.json())
+
+    async def sync_charge(self, hold_id: str, *, prompt_tok: int, cached_tok: int,
+                          completion_tok: int, rate_in_cached: str | None) -> dict:
+        """Report a finished sync call's usage; the coordinator prices it and
+        releases the rest of the lock. A repeat on a charged hold answers the
+        stored figures, so a transport fault is safe to retry."""
+        resp = await self._authed(
+            "POST", f"/sync/holds/{hold_id}/charge", timeout=SYNC_DOOR_TIMEOUT,
+            json={"prompt_tok": int(prompt_tok), "cached_tok": int(cached_tok),
+                  "completion_tok": int(completion_tok), "rate_in_cached": rate_in_cached},
+        )
+        _sync_refusal(resp)
+        return resp.json()
+
     # -- job translation --------------------------------------------------- #
 
     def _jobs(self, body: dict, decimals: int) -> list[EvmJob]:
@@ -665,6 +718,17 @@ def _opt_usd(value: str | None, decimals: int) -> int | None:
     return None if value is None else parse_usd(value, decimals)
 
 
+def _sync_refusal(resp: httpx.Response) -> None:
+    """Raise :class:`SyncRefused` on a ``4xx`` and the ``httpx`` error on a ``5xx``."""
+    if 400 <= resp.status_code < 500:
+        try:
+            body = resp.json()
+        except ValueError:
+            body = {}
+        raise SyncRefused(resp.status_code, body if isinstance(body, dict) else {})
+    resp.raise_for_status()
+
+
 def _code(resp: httpx.Response) -> str | None:
     try:
         return resp.json().get("error", {}).get("code")
@@ -687,6 +751,7 @@ __all__: Sequence[str] = (
     "ModelResolver",
     "NodeClient",
     "OpResult",
+    "SyncHold",
     "job_from_wire",
     "sla_window_seconds",
 )

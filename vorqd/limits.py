@@ -39,6 +39,17 @@ _WINDOW_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86_400}
 #: request, so ``min()`` against the real slots always picks the real slots.
 UNBOUNDED = 1 << 30
 
+#: The ``slas`` key of the sync tier: a streamed call answered on the daemon's
+#: own endpoint, published as an ask at ``sla: 0``. It is no window — nothing is
+#: held, polled or claimed for it — so every reading of ``slas`` as windows
+#: goes through :func:`sla_windows`.
+SYNC = "sync"
+
+
+def sla_windows(slas) -> list[str]:
+    """The window keys of a model's ``slas``, the sync tier left out."""
+    return [w for w in (slas or {}) if w != SYNC]
+
 
 def window_seconds(window: str) -> int:
     """``"24h"`` → ``86400``. Raises :class:`ValueError` on anything else.
@@ -153,7 +164,7 @@ class Throttle:
         shortest SLA window as the window that bounds holding."""
         be = model.backend
         windows = {window_seconds(w): int(n) for w, n in (be.rate_limit or {}).items()}
-        slas = [window_seconds(w) for w in (model.slas or {})]
+        slas = [window_seconds(w) for w in sla_windows(model.slas)]
         return cls(concurrency=be.concurrency, windows=windows,
                    sla_s=min(slas) if slas else None, clock=clock)
 

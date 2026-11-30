@@ -165,5 +165,22 @@ class NotRegisteredError(VorqdError):
     """
 
 
+class SyncRefused(VorqdError):
+    """A ``4xx`` from a sync door (``POST /sync/holds``, ``…/charge``).
+
+    ``status`` and ``body`` are the coordinator's answer as it sent it — the
+    error envelope ``{error: {message, type, param, code}}`` plus whatever the
+    door adds beside it — so the endpoint can relay a refused hold to its caller
+    unchanged. ``code`` is ``error.code``, or ``None`` without one.
+    """
+
+    def __init__(self, status: int, body: dict) -> None:
+        error = body.get("error") if isinstance(body.get("error"), dict) else {}
+        super().__init__(f"HTTP {status}: {error.get('code') or error.get('message') or 'refused'}")
+        self.status = status
+        self.body = body
+        self.code = error.get("code")
+
+
 class SlaExpired(VorqdError):
     """A job's SLA deadline (minus safety margin) passed before settlement."""
