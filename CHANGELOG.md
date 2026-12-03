@@ -8,6 +8,8 @@ All notable changes to `vorqd` are documented here. The format follows
 
 ### Added
 
+- A container image per release: `ghcr.io/vorq-ai/vorq-provider-sdk:<version>`, built from the
+  `Dockerfile` by the release run, which prints its digest.
 - The sync tier: `slas: { sync: {rate_in, rate_in_cached, rate_out} }` on a model served
   through `preset: openai-chat` with `stream: true`, and `provider.sync: {port}`, required
   exactly when a model has one. The sync ask is published at `sla: 0` in the same signed

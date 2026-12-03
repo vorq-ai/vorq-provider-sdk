@@ -1,12 +1,23 @@
 ---
 title: Deploy with Docker
-description: Build the vorqd image and run it with a mounted config, a state volume and a health check.
+description: Pull or build the vorqd image and run it with a mounted config, a state volume and a health check.
 ---
 
 The repository's `Dockerfile` builds a small image that runs `vorqd` as an unprivileged user
 (uid `10001`) with a built-in health check.
 
-## Build the image
+## Pull the image
+
+Every release is published as an image, tagged with its version:
+
+```bash
+docker pull ghcr.io/vorq-ai/vorq-provider-sdk:0.3.1
+```
+
+The release run's summary prints the image's digest. Deploy by it
+(`ghcr.io/vorq-ai/vorq-provider-sdk@sha256:…`) where the host must run exactly those bytes.
+
+## Or build it
 
 ```bash
 git clone https://github.com/vorq-ai/vorq-provider-sdk.git

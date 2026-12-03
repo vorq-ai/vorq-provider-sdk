@@ -54,3 +54,27 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # The same tag as a container image, for hosts that pull one instead of
+  # building: ghcr.io/<owner>/<repo>:<version>. Pushed with this run's own token.
+  # The digest is written to the run summary: deploy by it, not by the tag.
+  image:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: build and push
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          tag="$IMAGE:${REF_NAME#v}"
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker build -t "$tag" .
+          docker push "$tag"
+          docker inspect --format '{{index .RepoDigests 0}}' "$tag" | tee -a "$GITHUB_STEP_SUMMARY"
