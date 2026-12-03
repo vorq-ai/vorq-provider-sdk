@@ -237,9 +237,14 @@ FAIL_GRACE_SECONDS = 300
 
 @dataclass(frozen=True)
 class SyncConfig:
-    """The sync endpoint: plain HTTP on ``port``; TLS is the host's."""
+    """The sync endpoint: plain HTTP on ``port``; TLS is the host's.
+
+    ``url`` is the public origin callers reach it at, the one the endpoint is
+    listed with. The ``402`` names it as its ``resource``.
+    """
 
     port: int
+    url: str
 
 
 @dataclass(frozen=True)
@@ -395,6 +400,10 @@ def _build_provider(d, *, confidential: bool, models) -> ProviderConfig:
     )
 
 
+#: A bare http(s) origin: no path, query or fragment.
+_ORIGIN = re.compile(r"https?://[^/?#\s]+")
+
+
 def _build_sync(d, models) -> SyncConfig | None:
     """``provider.sync``: required exactly when a model has a ``sync`` entry."""
     serving = [m.model for m in models if m.sync is not None]
@@ -409,7 +418,7 @@ def _build_sync(d, models) -> SyncConfig | None:
         raise ConfigError("provider.sync: no model has a 'sync' entry in 'slas'; remove the block")
     if not isinstance(d, dict):
         raise ConfigError("provider.sync: must be a mapping")
-    unknown = sorted(set(d) - {"port"})
+    unknown = sorted(set(d) - {"port", "url"})
     if unknown:
         raise ConfigError(f"provider.sync: unknown key(s): {', '.join(repr(k) for k in unknown)}")
     port = d.get("port")
@@ -417,7 +426,13 @@ def _build_sync(d, models) -> SyncConfig | None:
         port = int(port)                  # `env:` resolves to a string
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ConfigError("provider.sync: 'port' must be a TCP port number (1-65535)")
-    return SyncConfig(port=port)
+    url = d.get("url")
+    if not isinstance(url, str) or not _ORIGIN.fullmatch(url):
+        raise ConfigError(
+            "provider.sync: 'url' must be the endpoint's public origin, "
+            "scheme://host[:port] with no path (e.g. https://sync.example.com)"
+        )
+    return SyncConfig(port=port, url=url)
 
 
 def _derived_capacity(models) -> int:

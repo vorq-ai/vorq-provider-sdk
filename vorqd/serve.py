@@ -24,11 +24,13 @@ from .errors import ConfigError
 from .sync import EXPOSED_HEADERS, PAYMENT_SIGNATURE_HEADER, Reply, SyncService
 
 
-def build_app(service: SyncService) -> Starlette:
+def build_app(service: SyncService, url: str) -> Starlette:
+    """``url`` is the endpoint's public origin (``provider.sync.url``)."""
+
     async def chat(request: Request) -> Response:
         raw = await request.body()
         reply = await service.complete(raw, payment=request.headers.get(PAYMENT_SIGNATURE_HEADER),
-                                       resource=str(request.url))
+                                       resource=url + request.url.path)
         if isinstance(reply, Reply):
             return JSONResponse(reply.body, status_code=reply.status, headers=reply.headers)
         return StreamingResponse(reply.events, media_type="text/event-stream",
@@ -57,12 +59,10 @@ class _Server(uvicorn.Server):
 class SyncServer:
     """The endpoint's lifecycle, started and stopped with the daemon's."""
 
-    def __init__(self, service: SyncService, port: int, host: str = "0.0.0.0") -> None:
+    def __init__(self, service: SyncService, port: int, url: str, host: str = "0.0.0.0") -> None:
         self._config = uvicorn.Config(
-            build_app(service), host=host, port=port, lifespan="off", log_config=None,
+            build_app(service, url), host=host, port=port, lifespan="off", log_config=None,
             access_log=False, server_header=False,
-            # The TLS terminator in front says the scheme the caller used.
-            forwarded_allow_ips="*",
         )
         self._server: _Server | None = None
         self._task: asyncio.Task | None = None

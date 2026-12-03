@@ -17,7 +17,7 @@ Add a `sync` entry beside the model's windows, and give the endpoint a port:
 provider:
   wallet_key: env:VORQ_WALLET_KEY
   box_key: env:VORQ_BOX_KEY
-  sync: { port: 8402 }
+  sync: { port: 8402, url: https://sync.example.com }
 
 models:
   - model: deepseek-ai/deepseek-v4-pro:fp8
@@ -37,7 +37,8 @@ models:
   your ask book as an ask at `sla: 0`, in the same signed snapshot as the windows. The
   `rate_in_cached` is sent with each charge.
 - The model must be served through `preset: openai-chat` with `stream: true`.
-- `provider.sync.port` is required when any model has a `sync` entry. A model may serve the
+- `provider.sync` (`port` and `url`) is required when any model has a `sync` entry. `url` is the
+  public origin callers reach the endpoint at. A model may serve the
   sync tier alone; it is then never polled for jobs and adds nothing to derived `capacity`.
 - The backend's own limits (`concurrency`, `rate_limit`) bound jobs and sync calls together.
   A call over them is answered `429` at once, never queued.
@@ -45,9 +46,9 @@ models:
 ## What the endpoint serves
 
 Plain HTTP on `provider.sync.port`. **TLS is the host's.** Put a TLS terminator in front of the
-port, under the DNS name your provider endpoint is listed with. The terminator must forward the
-scheme the caller used in `X-Forwarded-Proto`: the `402` names the exact URL the caller called
-as its `resource`.
+port, under the DNS name your provider endpoint is listed with, and set `provider.sync.url` to
+that origin (`https://<name>`, no path): the `402` names it, with the route, as its `resource`.
+The terminator needs to add no header, so a plain TCP proxy that ends TLS works.
 
 | Route | Answer |
 |---|---|

@@ -43,6 +43,7 @@ models:
 | `pricing` | off | Private acceptance floor. See [pricing](#pricing). |
 | `bid_filter.min_age_s` | none | Accepted for compatibility and ignored, with a warning at startup. |
 | `sync.port` | required with a `sync` tier | Port of the [sync endpoint](../guides/serve-sync-calls.md), plain HTTP on all interfaces. Required exactly when a model has a `sync` entry in `slas`, and refused otherwise. |
+| `sync.url` | required with `sync.port` | Public origin of the sync endpoint, `scheme://host[:port]` with no path: the URL it is listed with. The `402` names it as its `resource`. |
 
 There is no provider id key: the daemon learns its id at sign-in.
 

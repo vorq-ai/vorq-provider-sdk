@@ -11,12 +11,12 @@ All notable changes to `vorqd` are documented here. The format follows
 - A container image per release: `ghcr.io/vorq-ai/vorq-provider-sdk:<version>`, built from the
   `Dockerfile` by the release run, which prints its digest.
 - The sync tier: `slas: { sync: {rate_in, rate_in_cached, rate_out} }` on a model served
-  through `preset: openai-chat` with `stream: true`, and `provider.sync: {port}`, required
+  through `preset: openai-chat` with `stream: true`, and `provider.sync: {port, url}`, required
   exactly when a model has one. The sync ask is published at `sla: 0` in the same signed
   snapshot; it floors no job, is never polled, and adds nothing to derived capacity or the
   `rate_limit` hold budget.
-- An OpenAI-compatible endpoint on `provider.sync.port` (plain HTTP; TLS is the host's, and
-  the terminator must forward the scheme): `POST /v1/chat/completions` and `GET /v1/models`,
+- An OpenAI-compatible endpoint on `provider.sync.port` (plain HTTP; TLS is the host's;
+  `provider.sync.url` is its public origin, named in the `402`): `POST /v1/chat/completions` and `GET /v1/models`,
   open to any origin. A caller pays with the x402 v2 `PAYMENT-SIGNATURE` header (scheme
   `vorq-balance`), forwarded verbatim as `payment`; the coordinator alone builds and checks the
   requirement. A call without the header asks the coordinator before taking a model slot. Every

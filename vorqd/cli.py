@@ -215,7 +215,7 @@ def build_daemon(
             m.model: sla_drivers.get((m.model, SYNC)) or drivers[m.model]
             for m in config.models if m.sync is not None
         })
-        sync_server = SyncServer(sync, config.provider.sync.port)
+        sync_server = SyncServer(sync, config.provider.sync.port, config.provider.sync.url)
     daemon = Daemon(config, client, scheduler, ops=None,  # type: ignore[arg-type]
                     sync=sync, sync_server=sync_server)
     daemon._ops = OpsServer(metrics, daemon._healthy, config.provider.metrics_port)

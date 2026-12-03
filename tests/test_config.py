@@ -1552,7 +1552,7 @@ def test_a_prepare_step_may_loop_but_not_loop_and_branch(tmp_path):
 # --- the sync tier ------------------------------------------------------------
 
 
-def _sync_yaml(*, backend="preset: openai-chat\n      stream: true", provider_sync="  sync: {port: 8402}\n",
+def _sync_yaml(*, backend="preset: openai-chat\n      stream: true", provider_sync="  sync: {port: 8402, url: \"https://sync.test\"}\n",
                slas='"1h": { rate_in: "0.2", rate_out: "0.6" }\n      sync: { rate_in: "0.3", rate_in_cached: "0.1", rate_out: "0.9" }'):
     return f"""
 provider:
@@ -1576,7 +1576,7 @@ def test_a_sync_entry_loads_beside_the_windows():
     model = cfg.models[0]
     assert model.sync.rate_in == "0.3" and model.sync.rate_in_cached == "0.1" \
         and model.sync.rate_out == "0.9"
-    assert cfg.provider.sync.port == 8402
+    assert cfg.provider.sync.port == 8402 and cfg.provider.sync.url == "https://sync.test"
 
 
 def test_a_sync_entry_needs_the_streaming_openai_chat_preset():
@@ -1597,6 +1597,9 @@ def test_a_sync_entry_needs_provider_sync_and_provider_sync_needs_one():
         load_config_text(_sync_yaml(slas='"1h": { rate_in: "0.2", rate_out: "0.6" }'))
     with pytest.raises(ConfigError, match="'port' must be a TCP port"):
         load_config_text(_sync_yaml(provider_sync="  sync: {port: 0}\n"))
+    for url in ("", "url: sync.test", 'url: "https://sync.test/"', 'url: "https://sync.test/v1"'):
+        with pytest.raises(ConfigError, match="'url' must be the endpoint's public origin"):
+            load_config_text(_sync_yaml(provider_sync=f"  sync: {{port: 8402, {url}}}\n"))
 
 
 def test_the_sync_tier_adds_nothing_to_derived_capacity_or_hold_pace():

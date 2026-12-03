@@ -551,7 +551,7 @@ async def test_a_sync_tier_starts_its_endpoint_with_the_daemon_and_stops_with_it
     stack = FakeStack()
     config = make_config()
     model = config.models[0]
-    config = replace(config, provider=replace(config.provider, sync=SyncConfig(port=0)),
+    config = replace(config, provider=replace(config.provider, sync=SyncConfig(port=0, url="https://sync.test")),
                      models=[replace(model, slas={**model.slas, "sync": SlaRate(rate_in="0.3", rate_out="0.9")},
                                      backend=replace(model.backend, stream=True))])
     daemon = build_daemon(config, transport=httpx.MockTransport(stack.handler), clock=lambda: 1001.0)

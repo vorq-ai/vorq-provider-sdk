@@ -117,7 +117,8 @@ def _config():
         "sync": SlaRate(rate_in="0.3", rate_out="0.9", rate_in_cached="0.1")})
     plain = ModelConfig(model=PLAIN, backend=backend, slas={"1h": SlaRate(rate_in="0.2", rate_out="0.6")})
     return VorqdConfig(provider=ProviderConfig(wallet_key=None, api_url="http://x", capacity=1,
-                                               box_key="aa" * 32, sync=SyncConfig(port=0)),
+                                               box_key="aa" * 32,
+                                               sync=SyncConfig(port=0, url=f"https://{HOST}")),
                        models=[sync_model, plain])
 
 
@@ -460,7 +461,8 @@ def test_the_listing_names_only_sync_models_with_their_rates():
 
 
 def _client(svc):
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(svc)), base_url=f"https://{HOST}")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(svc, f"https://{HOST}")),
+                             base_url=f"https://{HOST}")
 
 
 async def test_a_cors_preflight_succeeds_for_any_origin_with_the_payment_header():
@@ -505,15 +507,14 @@ async def test_the_server_binds_starts_and_stops():
     from vorqd.serve import SyncServer
 
     svc, _, _, _ = _service()
-    server = SyncServer(svc, 0, host="127.0.0.1")
+    server = SyncServer(svc, 0, f"https://{HOST}", host="127.0.0.1")
     await server.start()
     try:
         async with httpx.AsyncClient() as client:
             resp = await client.get(f"http://127.0.0.1:{server.port}/v1/models")
-            # Behind the host's TLS terminator: the resource names the scheme it forwards.
+            # Reached over plain HTTP behind the host's TLS: the resource names the public origin.
             unpaid = await client.post(f"http://127.0.0.1:{server.port}/v1/chat/completions",
-                                       content=_body(), headers={"Host": HOST,
-                                                                 "X-Forwarded-Proto": "https"})
+                                       content=_body())
         assert resp.status_code == 200 and unpaid.status_code == 402
         required = json.loads(base64.b64decode(unpaid.headers["payment-required"]))
         assert required["resource"]["url"] == RESOURCE
