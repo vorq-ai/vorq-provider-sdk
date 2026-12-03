@@ -4,7 +4,7 @@ All notable changes to `vorqd` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.3.1] — Unreleased
+## [0.3.1] — 2026-12-03
 
 ### Added
 
@@ -29,7 +29,7 @@ All notable changes to `vorqd` are documented here. The format follows
   failure without usage charges zero; over the backend's limits the endpoint answers `429`.
 - Dependencies: `starlette` and `uvicorn`.
 
-## [0.3.0] — Unreleased
+## [0.3.0] — not published; shipped in 0.3.1
 
 A breaking release: it needs a coordinator that reads the Sign-In-With-X header.
 
