@@ -1,0 +1,32 @@
+# Example: the provider daemon from its published image, under Docker Compose.
+# Put `vorqd.yaml` and `.env` beside this file, then `docker compose up -d`.
+
+services:
+  vorqd:
+    image: ghcr.io/vorq-ai/vorq-provider-sdk:0.3.1
+    # The image is built for linux/amd64; an arm64 host runs it emulated.
+    platform: linux/amd64
+    restart: unless-stopped
+    # On stop the daemon withdraws its asks and drains the jobs it holds. Cover
+    # your longest synchronous job, or the drain ends in a hard kill.
+    stop_grace_period: 600s
+    # VORQ_WALLET_KEY, VORQ_BOX_KEY and any backend API key the config names
+    # with `env:NAME`.
+    env_file: .env
+    volumes:
+      - ./vorqd.yaml:/etc/vorqd/vorqd.yaml:ro
+      # The state file of jobs in flight. With `read_only` the daemon cannot
+      # start without it.
+      - vorqd-state:/home/vorqd
+    # /healthz and /metrics only; the daemon needs no inbound port for work.
+    ports:
+      - "127.0.0.1:9090:9090"
+    # Lets the config reach a backend on this host as `host.docker.internal`.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+
+volumes:
+  vorqd-state:

@@ -29,11 +29,11 @@ other APIs, including submit-then-poll task queues, through a declarative mappin
 
 ## Requirements
 
-- Python 3.11 or newer, or Docker.
+- Docker, or Python 3.11 or newer.
 - An inference backend the daemon can reach over HTTP.
 - The URL of a VORQ coordinator.
 - A registered provider identity: an operator wallet and a payload-decryption key (box key)
-  that VORQ provider onboarding has on record. See the [Quickstart](./quickstart.md#2-create-and-register-your-keys).
+  that VORQ provider onboarding has on record. See the [Quickstart](./quickstart.md#1-create-and-register-your-keys).
 - Outbound HTTPS access to the coordinator, to a public IPFS gateway, and to your backend.
 
 ## Next steps

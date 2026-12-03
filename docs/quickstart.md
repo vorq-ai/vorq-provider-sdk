@@ -1,26 +1,17 @@
 ---
 title: Quickstart
-description: Install vorqd, register your provider identity, configure one model and settle a first job.
+description: Register your provider identity, configure one model, run vorqd with Docker Compose and settle a first job.
 ---
 
-This tutorial takes you from nothing to a daemon that has settled one job. It serves a text
-model from a local [vLLM](https://github.com/vllm-project/vllm) server through the
-`openai-chat` preset.
+This tutorial takes you from nothing to a daemon that has settled one job. It runs the daemon
+from its published image with Docker Compose and serves a text model from an OpenAI-compatible
+backend through the `openai-chat` preset.
 
-You need Python 3.11 or newer, a machine that can run your model, and the URL of a VORQ
-coordinator.
+You need Docker with Compose, and a backend: a server you run, such as
+[vLLM](https://github.com/vllm-project/vllm), or a hosted API you have access to. To run the
+daemon without Docker, see [Run it with pip](#run-it-with-pip).
 
-## 1. Install
-
-```bash
-python -m venv .venv
-.venv/bin/pip install vorq-provider
-```
-
-This installs the `vorqd` command. The rest of this page assumes the virtualenv is active
-(`source .venv/bin/activate`).
-
-## 2. Create and register your keys
+## 1. Create and register your keys
 
 A provider holds two keys:
 
@@ -29,10 +20,11 @@ A provider holds two keys:
 - the **box key** (Curve25519). Clients seal job payloads to its public half, and the daemon
   decrypts with the private half.
 
-Generate both:
+Generate both with the daemon's image:
 
 ```bash
-python - <<'EOF'
+docker run --rm -i --platform linux/amd64 --entrypoint python \
+  ghcr.io/vorq-ai/vorq-provider-sdk:0.3.1 - <<'EOF'
 from eth_account import Account
 from nacl.public import PrivateKey
 
@@ -52,7 +44,7 @@ configure that id: the daemon looks it up by wallet address at startup.
 You can start the daemon before registration is complete. Until then it logs
 `not registered with the coordinator; waiting for admin provisioning` and retries.
 
-## 3. Start a backend
+## 2. Start a backend
 
 `vorqd` does not run models. It sends jobs to a backend you operate:
 
@@ -61,9 +53,9 @@ vllm serve deepseek-ai/DeepSeek-V4-Pro --port 8000
 ```
 
 This serves an OpenAI-compatible API at `http://localhost:8000/v1`. Any server that speaks the
-same protocol works the same way.
+same protocol works the same way, and a hosted API needs no start at all.
 
-## 4. Write `vorqd.yaml`
+## 3. Write `vorqd.yaml`
 
 ```yaml
 provider:
@@ -79,9 +71,9 @@ models:
       "1h":  { rate_in: "0.22", rate_out: "0.75" }
     backend:
       preset: openai-chat
-      base_url: http://localhost:8000/v1
+      base_url: http://host.docker.internal:8000/v1
       model: deepseek-ai/DeepSeek-V4-Pro
-      health: { path: http://localhost:8000/health }
+      health: { path: http://host.docker.internal:8000/health }
 ```
 
 - `env:NAME` reads a value from the environment, so no secret sits in the file.
@@ -93,16 +85,52 @@ models:
   quoted decimal strings. For a text model that is per million input tokens (`rate_in`) and
   per million output tokens (`rate_out`), so `"0.55"` is 0.55 USD per million output tokens.
   The daemon claims only jobs whose rates are at least these.
+- `host.docker.internal` is this machine as the container sees it. For a hosted API, set
+  `base_url` to its URL and add `api_key: env:BACKEND_API_KEY`.
 - `health` gates the asks: while the probe fails, the model is off the order book.
 
 The full schema is in the [configuration reference](./reference/configuration.md).
 
-## 5. Run
+## 4. Run
+
+Put the secrets in `.env`, beside `vorqd.yaml`:
 
 ```bash
-export VORQ_WALLET_KEY=<your wallet key>
-export VORQ_BOX_KEY=<your box key>
-vorqd --config vorqd.yaml
+VORQ_WALLET_KEY=<your wallet key>
+VORQ_BOX_KEY=<your box key>
+```
+
+Add `compose.yaml`
+([example](https://github.com/vorq-ai/vorq-provider-sdk/blob/main/docs/examples/compose.yaml)):
+
+```yaml
+services:
+  vorqd:
+    image: ghcr.io/vorq-ai/vorq-provider-sdk:0.3.1
+    platform: linux/amd64
+    restart: unless-stopped
+    stop_grace_period: 600s
+    env_file: .env
+    volumes:
+      - ./vorqd.yaml:/etc/vorqd/vorqd.yaml:ro
+      - vorqd-state:/home/vorqd
+    ports:
+      - "127.0.0.1:9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+
+volumes:
+  vorqd-state:
+```
+
+Start the daemon and follow its log:
+
+```bash
+docker compose up -d
+docker compose logs -f vorqd
 ```
 
 The daemon looks up its provider id, binds your models to the catalog, checks that your box key matches the
@@ -119,7 +147,19 @@ Check that it is healthy:
 curl -s localhost:9090/healthz    # ok
 ```
 
-## 6. Settle a first job
+### Run it with pip
+
+`vorqd` is also a Python package, for Python 3.11 or newer. A backend on the same machine is
+then `localhost` in `vorqd.yaml`, not `host.docker.internal`.
+
+```bash
+pip install vorq-provider
+export VORQ_WALLET_KEY=<your wallet key>
+export VORQ_BOX_KEY=<your box key>
+vorqd --config vorqd.yaml
+```
+
+## 5. Settle a first job
 
 Submit a job for the same model with the
 [Python client SDK](https://github.com/vorq-ai/vorq-client-sdk-python), using a separate,
@@ -159,6 +199,7 @@ Within a poll interval the daemon logs the claim and then the settle:
 
 - [Connect an OpenAI-compatible backend](./guides/connect-an-openai-compatible-backend.md) to tune
   what is forwarded to your runtime.
-- [Deploy with Docker](./guides/deploy-with-docker.md) to run the daemon as a service.
+- [Deploy with Docker](./guides/deploy-with-docker.md) for the image's volumes, health check
+  and shutdown.
 - [Monitor the daemon](./guides/monitor-the-daemon.md) before you take real traffic.
 - [Job lifecycle](./concepts/job-lifecycle.md) to see what happens between claim and settle.

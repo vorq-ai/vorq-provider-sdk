@@ -28,7 +28,8 @@ settles on-chain. You write configuration, not code.
 pip install vorq-provider
 ```
 
-Requires Python 3.11+. A container image can be built from the included `Dockerfile`.
+Requires Python 3.11+. Every release is also published as a container image,
+`ghcr.io/vorq-ai/vorq-provider-sdk:<version>` (linux/amd64).
 
 ## Quick start
 
@@ -67,15 +68,17 @@ then from `/etc/vorqd/vorqd.yaml`.
 With Docker:
 
 ```bash
-docker build -t vorqd .
-docker run -d --restart unless-stopped \
+docker run -d --restart unless-stopped --platform linux/amd64 \
   -v "$PWD/vorqd.yaml:/etc/vorqd/vorqd.yaml:ro" \
   -v vorqd-state:/home/vorqd \
   --env-file .env \
   -p 127.0.0.1:9090:9090 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
-  vorqd
+  ghcr.io/vorq-ai/vorq-provider-sdk:0.3.1
 ```
+
+The same run as a Compose file is
+[`docs/examples/compose.yaml`](https://github.com/vorq-ai/vorq-provider-sdk/blob/main/docs/examples/compose.yaml).
 
 The `vorqd-state` volume holds the state file of jobs in flight; with `--read-only` the daemon
 cannot start without it. Port `9090` serves `/healthz` and `/metrics` only; the daemon needs

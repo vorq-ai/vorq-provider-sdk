@@ -28,7 +28,7 @@ restart, and any whose window closes in the meantime count as missed SLAs.
 ## Rotate the box key
 
 1. Drain the daemon as above.
-2. Generate a new key (see the [Quickstart](../quickstart.md#2-create-and-register-your-keys))
+2. Generate a new key (see the [Quickstart](../quickstart.md#1-create-and-register-your-keys))
    and ask onboarding to record the new public key.
 3. Set the new private key in `VORQ_BOX_KEY`.
 4. Start the daemon.

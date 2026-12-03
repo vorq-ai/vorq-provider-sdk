@@ -27,7 +27,9 @@ docker build -t vorqd .
 
 ## Run it
 
-Put your keys and backend secrets in an env file, then:
+Put your keys and backend secrets in an env file, then run the container. The same run as a
+Compose file is
+[`compose.yaml`](https://github.com/vorq-ai/vorq-provider-sdk/blob/main/docs/examples/compose.yaml).
 
 ```bash
 docker run -d --name vorqd --restart unless-stopped \
