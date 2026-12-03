@@ -20,22 +20,26 @@ A provider holds two keys:
 - the **box key** (Curve25519). Clients seal job payloads to its public half, and the daemon
   decrypts with the private half.
 
-Generate both with the daemon's image:
+Create the wallet with any wallet tool you trust. With
+[Foundry](https://getfoundry.sh)'s `cast`:
 
 ```bash
-docker run --rm -i --platform linux/amd64 --entrypoint python \
-  ghcr.io/vorq-ai/vorq-provider-sdk:0.3.1 - <<'EOF'
-from eth_account import Account
-from nacl.public import PrivateKey
-
-wallet = Account.create()
-box = PrivateKey.generate()
-print("VORQ_WALLET_KEY=" + wallet.key.hex())
-print("VORQ_BOX_KEY=" + box.encode().hex())
-print("wallet address:", wallet.address)
-print("box public key:", box.public_key.encode().hex())
-EOF
+cast wallet new
 ```
+
+`Private key` is your `VORQ_WALLET_KEY`; `Address` is the wallet address.
+
+Create the box key with `openssl`:
+
+```bash
+openssl genpkey -algorithm X25519 -out box.pem
+# VORQ_BOX_KEY
+openssl pkey -in box.pem -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'; echo
+# box public key
+openssl pkey -in box.pem -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n'; echo
+```
+
+Each prints 64 hex characters. Delete `box.pem` once `VORQ_BOX_KEY` is stored.
 
 Keep the two private values secret. Send the **wallet address** and the **box public key** to
 VORQ provider onboarding. Onboarding registers them and issues your provider id. You never
