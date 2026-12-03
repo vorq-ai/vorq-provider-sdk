@@ -33,6 +33,7 @@ from vorqd.node import (
     CatalogModel,
     ModelResolver,
     NodeClient,
+    PollOffer,
     job_from_wire,
     sla_window_seconds,
 )
@@ -548,12 +549,34 @@ def test_an_unparseable_window_raises_rather_than_defaulting(window: str) -> Non
 # --------------------------------------------------------------------------- #
 
 
-async def test_list_open_jobs_filters_by_model_id() -> None:
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [OPEN_ROW], "as_of_block": 1})})
-    jobs = await n.client(models=resolver()).list_open_jobs(7)
+#: One offer as the sweep builds it: model 7, two free slots, atomic floors.
+OFFER = PollOffer(model_id=7, free=2, min_rate_out=480_000, min_rate_in=160_000)
 
-    assert dict(n.last.url.params) == {"state": "Open", "model": "7"}
-    assert len(jobs) == 1
+ASSIGNED = {"jobs": [OPEN_ROW], "capacity": 3, "as_of_block": 1}
+
+
+async def test_the_poll_carries_every_model_in_one_signed_in_body() -> None:
+    """One request per sweep: the global ``free`` and every model's offer, under
+    the sign-in — the node resolves the caller from the header and the daemon
+    sends no provider id of its own. The floors are USD strings, and a floor
+    the daemon never set is absent, never ``0``."""
+    n = node(**{"POST /evm/poll": json_response(200, ASSIGNED)})
+    jobs, capacity = await n.client(models=resolver()).poll(
+        3, [OFFER, PollOffer(model_id=9, free=1, min_rate_out=480_000)])
+
+    signed_in(n.last)
+    assert req_json(n.last) == {"free": 3, "models": [
+        {"model_id": 7, "free": 2, "min_rate_out": "0.48", "min_rate_in": "0.16"},
+        {"model_id": 9, "free": 1, "min_rate_out": "0.48"},
+    ]}
+    assert [job.model for job in jobs] == ["org/e2ee-model:fp8"]
+    assert capacity == 3
+
+
+async def test_the_poll_answers_no_grant_while_the_node_has_none() -> None:
+    n = node(**{"POST /evm/poll": json_response(200, {"jobs": [], "capacity": None,
+                                                      "as_of_block": 1})})
+    assert await n.client(models=resolver()).poll(2, [OFFER]) == ([], None)
 
 
 async def test_a_job_at_a_window_this_model_does_not_quote_is_skipped() -> None:
@@ -561,95 +584,37 @@ async def test_a_job_at_a_window_this_model_does_not_quote_is_skipped() -> None:
     # this daemon quotes at 1 h only still arrives. It is not this daemon's to
     # price, and it must not cost the rows around it — or the process.
     other_window = {**OPEN_ROW, "job_id": "0x" + "ab" * 32, "sla_secs": 86_400}
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [other_window, OPEN_ROW], "as_of_block": 1})})
-    jobs = await n.client(models=resolver({"org/e2ee-model:fp8": {"1h": "0.6"}})).list_open_jobs(7)
+    n = node(**{"POST /evm/poll": json_response(200, {"jobs": [other_window, OPEN_ROW],
+                                                      "capacity": None, "as_of_block": 1})})
+    jobs, _ = await n.client(models=resolver({"org/e2ee-model:fp8": {"1h": "0.6"}})).poll(2, [OFFER])
 
     assert [job.job_id for job in jobs] == [OPEN_ROW["job_id"]]
 
 
-async def test_list_open_jobs_narrows_the_book_to_what_this_daemon_can_act_on() -> None:
-    """The filters go on the wire, or the narrowing did not happen at all."""
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [OPEN_ROW], "as_of_block": 1})})
-    await n.client(models=resolver()).list_open_jobs(7, min_rate_in=160_000, min_rate_out=480_000)
-
-    assert dict(n.last.url.params) == {
-        "state": "Open", "model": "7", "min_rate_out": "0.48", "min_rate_in": "0.16",
-    }
-
-
-async def test_list_open_jobs_puts_a_rate_floor_on_the_wire_as_a_usd_string() -> None:
+async def test_the_poll_puts_a_rate_floor_on_the_wire_as_a_usd_string() -> None:
     """The floor is atomic inside the daemon and USD on the wire, exact at the
     token's decimals however wide it is."""
     floor = 2**127 + 1
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": 1})})
-    await n.client(models=resolver()).list_open_jobs(7, min_rate_out=floor)
+    n = node(**{"POST /evm/poll": json_response(200, ASSIGNED)})
+    await n.client(models=resolver()).poll(1, [PollOffer(model_id=7, free=1, min_rate_out=floor)])
 
-    assert n.last.url.params["min_rate_out"] == format_usd(floor, 6)
-
-
-async def test_list_open_jobs_omits_every_filter_it_was_not_given() -> None:
-    """``None`` is absent, never ``0``: a ``min_rate_in`` of 0 would read as a
-    floor the daemon never set, and an unmetered input side would be excluded."""
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": 1})})
-    await n.client(models=resolver()).list_open_jobs(7, min_rate_out=480_000)
-
-    assert dict(n.last.url.params) == {"state": "Open", "model": "7", "min_rate_out": "0.48"}
-
-
-ASSIGNED = {"jobs": [OPEN_ROW], "as_of_block": 1}
-
-
-async def test_the_sweep_s_poll_is_the_open_book_with_free_under_the_sign_in() -> None:
-    """With ``free`` the same listing is *this provider's* poll: the coordinator
-    leases it what it can start and answers only that, so the call is signed in
-    — the node resolves the caller from the header and the daemon sends no
-    provider id of its own."""
-    n = node(**{"GET /evm/jobs": json_response(200, ASSIGNED)})
-    jobs = await n.client(models=resolver()).list_open_jobs(
-        7, free=2, min_rate_in=160_000, min_rate_out=480_000
-    )
-
-    signed_in(n.last)
-    assert dict(n.last.url.params) == {
-        "state": "Open", "model": "7", "free": "2",
-        "min_rate_out": "0.48", "min_rate_in": "0.16",
-    }
-    assert len(jobs) == 1
-
-
-async def test_the_public_read_carries_no_sign_in() -> None:
-    n = node(**{"GET /evm/jobs": json_response(200, ASSIGNED)})
-    await n.client(models=resolver()).list_open_jobs(7)
-    assert "sign-in-with-x" not in n.last.headers
+    assert req_json(n.last)["models"][0]["min_rate_out"] == format_usd(floor, 6)
 
 
 async def test_a_poll_from_an_unregistered_wallet_is_not_registered() -> None:
     """The node resolves the provider per poll, so a wallet deregistered under a
     running daemon is refused there, typed rather than as a bare 403."""
-    n = node(**{"GET /evm/jobs": json_response(
+    n = node(**{"POST /evm/poll": json_response(
         403, {"error": {"type": "authentication", "code": "not_registered",
                         "message": "Wallet is not registered as a provider."}})})
     with pytest.raises(NotRegisteredError, match="not a registered provider"):
-        await n.client(models=resolver()).list_open_jobs(7, free=1)
+        await n.client(models=resolver()).poll(1, [OFFER])
 
 
-async def test_the_poll_omits_a_floor_it_was_not_given() -> None:
-    """``None`` is absent, never ``0``: a ``min_rate_in`` of 0 would read as a
-    floor the daemon never set."""
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": 1})})
-    await n.client(models=resolver()).list_open_jobs(7, free=1, min_rate_out=480_000)
-
-    assert dict(n.last.url.params) == {
-        "state": "Open", "model": "7", "free": "1", "min_rate_out": "0.48",
-    }
-
-
-async def test_the_poll_puts_a_rate_floor_on_the_wire_as_a_usd_string() -> None:
-    floor = 2**127 + 1
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": 1})})
-    await n.client(models=resolver()).list_open_jobs(7, free=1, min_rate_out=floor)
-
-    assert n.last.url.params["min_rate_out"] == format_usd(floor, 6)
+async def test_a_refused_poll_is_an_http_error() -> None:
+    n = node(**{"POST /evm/poll": json_response(503, {"error": {"type": "not_ready"}})})
+    with pytest.raises(httpx.HTTPStatusError):
+        await n.client(models=resolver()).poll(1, [OFFER])
 
 
 async def test_the_poll_re_signs_once_on_a_401() -> None:
@@ -661,20 +626,13 @@ async def test_the_poll_re_signs_once_on_a_401() -> None:
             return json_response(401, {"error": {"type": "authentication_error"}})
         return json_response(200, ASSIGNED)
 
-    n = Node({"GET /evm/jobs": door})
-    jobs = await n.client(models=resolver()).list_open_jobs(7, free=1)
+    n = Node({"POST /evm/poll": door})
+    jobs, _ = await n.client(models=resolver()).poll(1, [OFFER])
     assert len(jobs) == 1
     assert len(seen) == 2 and seen[0] != seen[1]
 
 
 async def test_the_poll_records_the_block_it_was_answered_at() -> None:
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": "4242"})})
-    client = n.client(models=resolver())
-    await client.list_open_jobs(7, free=1)
-    assert client.as_of_block == 4242
-
-
-async def test_a_listing_records_the_block_it_was_answered_at() -> None:
     """`as_of_block` is on the envelope, not on any row — and it is the only
     clock the book has.
 
@@ -682,22 +640,24 @@ async def test_a_listing_records_the_block_it_was_answered_at() -> None:
     and the client keeps whatever the last listing was answered at as that
     reference.
     """
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": "4242"})})
+    n = node(**{"POST /evm/poll": json_response(200, {"jobs": [], "capacity": None,
+                                                      "as_of_block": "4242"})})
     client = n.client(models=resolver())
     assert client.as_of_block == 0        # nothing read yet: no reference at all
 
-    await client.list_open_jobs(7)
+    await client.poll(1, [OFFER])
     assert client.as_of_block == 4242
 
 
 async def test_the_block_the_book_was_read_at_moves_with_the_book() -> None:
     """A stale reference would age every bid by the time since the daemon
     booted, so it is replaced on every read rather than latched once."""
-    blocks = iter(["4242", "4300"])
-    n = node(**{"GET /evm/jobs":
-                lambda _req: json_response(200, {"jobs": [], "as_of_block": next(blocks)})})
+    n = node(**{
+        "POST /evm/poll": json_response(200, {"jobs": [], "capacity": None, "as_of_block": "4242"}),
+        "GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": "4300"}),
+    })
     client = n.client(models=resolver())
-    await client.list_open_jobs(7)
+    await client.poll(1, [OFFER])
     await client.list_claimed_jobs(1)     # the claimed listing carries one too
     assert client.as_of_block == 4300
 
@@ -706,11 +666,11 @@ async def test_a_listing_without_an_envelope_block_keeps_the_last_one() -> None:
     """Absent is not zero. A body that carries no `as_of_block` is a node too
     old to serve one, and forgetting the reference would silently turn the age
     filter off instead of leaving it where it was."""
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [], "as_of_block": "4242"})})
+    n = node(**{"POST /evm/poll": json_response(200, {"jobs": [], "as_of_block": "4242"})})
     client = n.client(models=resolver())
-    await client.list_open_jobs(7)
-    n.routes["GET /evm/jobs"] = json_response(200, {"jobs": []})
-    await client.list_open_jobs(7)
+    await client.poll(1, [OFFER])
+    n.routes["POST /evm/poll"] = json_response(200, {"jobs": []})
+    await client.poll(1, [OFFER])
     assert client.as_of_block == 4242
 
 
@@ -842,19 +802,20 @@ def test_an_ended_job_names_its_cause_from_the_contracts_enum() -> None:
 
 async def test_the_job_book_cannot_be_read_before_the_catalog() -> None:
     """A job whose model the daemon cannot name is one it must not claim."""
-    n = node(**{"GET /evm/jobs": json_response(200, {"jobs": [OPEN_ROW]})})
+    n = node(**{"POST /evm/poll": json_response(200, {"jobs": [OPEN_ROW]})})
     with pytest.raises(CatalogUnresolved):
-        await n.client().list_open_jobs(7)
+        await n.client().poll(1, [OFFER])
 
 
 async def test_bind_models_after_reading_the_catalog() -> None:
     n = node(**{
         "GET /evm/models": json_response(200, MODELS_BODY),
-        "GET /evm/jobs": json_response(200, {"jobs": [OPEN_ROW]}),
+        "POST /evm/poll": json_response(200, {"jobs": [OPEN_ROW]}),
     })
     client = n.client()
     client.bind_models(ModelResolver.resolve(config(), await client.get_models()))
-    assert (await client.list_open_jobs(7))[0].model == "org/e2ee-model:fp8"
+    jobs, _ = await client.poll(1, [OFFER])
+    assert jobs[0].model == "org/e2ee-model:fp8"
 
 
 # --------------------------------------------------------------------------- #

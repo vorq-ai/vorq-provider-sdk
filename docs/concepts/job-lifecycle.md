@@ -4,15 +4,17 @@ description: What the daemon does with a job from the open book to settlement, a
 ---
 
 Every `poll_interval_s` (default 5 seconds) the daemon runs one sweep. It reads the load of each
-backend, refreshes the capacity the network grants it, republishes its asks if they changed,
-and then polls the open book once per served model.
+backend, republishes its asks if they changed, and then polls the open book with one request
+carrying every served model's offer.
 
 ## Before the claim
 
-The poll tells the coordinator how many jobs the model can take right now (`free`) and the
-lowest rates the daemon accepts. The coordinator leases the daemon at most `free` of the oldest
-open jobs that clear those rates. The poll is also the daemon's heartbeat, so a full or
-withdrawn model still polls, with `free=0`.
+The poll tells the coordinator how many jobs the daemon can start right now (`free`) and, for
+each model, how many that model can take and the lowest rates the daemon accepts. The
+coordinator leases the daemon at most each model's `free` of the oldest open jobs that clear
+its rates, and at most the daemon's `free` in all. The answer also carries the capacity the
+network grants. The poll is also the daemon's heartbeat, so a full or withdrawn model is still
+offered, with `free=0`.
 
 Each returned job is then checked, cheapest check first. Nothing is claimed until all pass:
 

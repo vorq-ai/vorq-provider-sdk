@@ -11,7 +11,7 @@ The repository's `Dockerfile` builds a small image that runs `vorqd` as an unpri
 Every release is published as an image, tagged with its version:
 
 ```bash
-docker pull ghcr.io/vorq-ai/vorq-provider-sdk:0.3.1
+docker pull ghcr.io/vorq-ai/vorq-provider-sdk:0.3.2
 ```
 
 The release run's summary prints the image's digest. Deploy by it

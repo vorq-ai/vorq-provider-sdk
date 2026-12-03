@@ -531,7 +531,14 @@ def _build_bid_filter(d) -> dict:
 def _build_models(items) -> list[ModelConfig]:
     if not isinstance(items, list) or not items:
         raise ConfigError("config: 'models' must be a non-empty list")
-    return [_build_model(m) for m in items]
+    models = [_build_model(m) for m in items]
+    seen: set[str] = set()
+    for m in models:
+        if m.model in seen:
+            # The poll names each model once; the coordinator refuses the whole request otherwise.
+            raise ConfigError(f"models: model {m.model!r} is listed twice; merge its entries into one")
+        seen.add(m.model)
+    return models
 
 
 def _build_model(d) -> ModelConfig:

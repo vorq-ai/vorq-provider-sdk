@@ -80,7 +80,7 @@ from .errors import (
 from .escrow import ESCROW_KEY_LOST, EscrowRelease, ReleaseRefused
 from .limits import Breaker, RetryPolicy, Throttle, retry_delay, sla_windows
 from .money import format_usd, parse_usd
-from .node import ModelResolver
+from .node import ModelResolver, PollOffer
 from .ops import report_job_failed
 from .opsig import OpSigner
 from .pricing import (
@@ -571,6 +571,7 @@ class Scheduler:
             )
 
         self._apply_allowed_models(rec, resolver)
+        self._apply_grant(rec.get("capacity"))
         await self._request_capacity()
         await self.sync_asks()
 
@@ -894,7 +895,6 @@ class Scheduler:
                         type(exc).__name__)
             return
         await self._refresh_load()
-        await self._refresh_grant()
         await self.sync_asks()
         # Re-read the catalog while any served model is still unnamed: the
         # catalog need not name a modality at all, and a model whose modality is
@@ -908,18 +908,35 @@ class Scheduler:
         if not self._recovered:
             self._recovered = True
             await self._recover_claimed()
-        # Every model is polled even when no slot is free: the poll is this
+        # Every model is offered even when no slot is free: the poll is this
         # daemon's presence, and `free` is what it reports. A model serving
         # the sync tier alone has no window to claim a job in.
-        for model in self._config.models:
-            if not sla_windows(model.slas):
-                continue
+        try:
+            offers = []
+            for model in self._config.models:
+                if not sla_windows(model.slas):
+                    continue
+                offer = await self._offer(model)
+                if offer is not None:
+                    offers.append((model, *offer))
+            if not offers:
+                return
+            jobs, capacity = await self._node.poll(
+                max(0, self._slots() - self._inflight), [offer for _, offer, _ in offers])
+        except httpx.HTTPError as exc:
+            log.warning("poll failed (%s); will retry", type(exc).__name__)
+            return
+        # The grant first: it bounds the claims below as well as the next offer.
+        self._apply_grant(capacity)
+        for model, _, pct in offers:
             try:
-                await self._poll_model(model)
+                await self._take(model, [j for j in jobs if j.model == model.model], pct)
             except httpx.HTTPError:
                 log.warning("poll failed for model %s; will retry", model.model)
 
-    async def _poll_model(self, model) -> None:
+    async def _offer(self, model) -> tuple[PollOffer, int] | None:
+        """This model's poll entry and the floor discount it was priced at, or
+        ``None`` when the model's modality is unknown."""
         # Fail closed on an unnamed model: without a modality the daemon cannot
         # tell a token-metered job from a pixel-metered one, so it would run media
         # work unclamped and settle it at the full cap. Skip BEFORE the claim — a
@@ -978,12 +995,19 @@ class Scheduler:
         # a uint32 and the daemon's config carries a string, and the catalog is
         # the only thing that maps one to the other.
         resolver = await self._ensure_models()
-        jobs = await self._node.list_open_jobs(
-            resolver.model_id(model.model),
+        return PollOffer(
+            model_id=resolver.model_id(model.model),
             free=free,
             min_rate_out=floor_out,
             min_rate_in=floor_in or None,
-        )
+        ), pct
+
+    async def _take(self, model, jobs, pct: int) -> None:
+        """Claim this model's leased rows, judged at the floor its offer carried."""
+        modality = self._modality(model.model)
+        throttle = self._throttles[model.model]
+        breaker = self._breakers[model.model]
+        decimals = (await self._node.chain_context()).decimals
         for job in jobs:
             if self._inflight >= self._slots() or throttle.claimable() <= 0 or breaker.tripped():
                 return  # no free slot; try again next sweep
@@ -1214,7 +1238,7 @@ class Scheduler:
         # Modality is not on the wire: stamp the established answer onto the
         # job before anything downstream (unit planning, the confidential
         # driver's text-only guard) reads it. Re-checked against the CLAIMED
-        # job's model — ``_poll_model``'s pre-claim gate read the config's model
+        # job's model — ``_offer``'s pre-claim gate read the config's model
         # name, and only this value is what actually gets metered.
         claimed_modality = self._modality(claimed.model)
         if claimed_modality is None:
@@ -1433,7 +1457,7 @@ class Scheduler:
                                f"envelope is addressed to {env.get('owner')!r}, job owner is {job.owner!r}")
         if "input" not in env:
             raise PayloadError("malformed_envelope", "envelope carries no input")
-        # The same floor `_poll_model` applies before claiming, over the same
+        # The same floor `_take` applies before claiming, over the same
         # number: a container carries exactly `len(container) - 121` bytes of
         # envelope, so a bid that cleared the gate clears this too, by
         # construction. That is deliberate — a fail refunds the client in full and
@@ -2230,11 +2254,11 @@ class Scheduler:
         registry: it charges the rates the client signed, so a listed provider
         may take any open job at any price it is willing to accept.
 
-        **This is the boundary, and the listing filter is not.** ``_poll_model``
-        asks the node for affordable bids only, and hands the floor it asked for
-        in as ``floor_pct`` so one sweep judges every row against one number. A
-        node that ignored the filter, or answered against a stale floor, is
-        refused right here.
+        **This is the boundary, and the listing filter is not.** ``_offer``
+        asks the node for affordable bids only, and ``_take`` hands the floor it
+        asked for in as ``floor_pct`` so one sweep judges every row against one
+        number. A node that ignored the filter, or answered against a stale
+        floor, is refused right here.
 
         Exact integers throughout: the job's rates arrive atomic (converted from
         the wire's USD at the node boundary) and the configured USD rates are
@@ -2304,26 +2328,17 @@ class Scheduler:
         network's grant when that is smaller."""
         return self._capacity if self._granted is None else min(self._capacity, self._granted)
 
-    async def _refresh_grant(self) -> None:
-        """Read the slots the network grants, once per sweep.
+    def _apply_grant(self, raw: Any) -> None:
+        """Take the slots the network grants: from the provider record at boot,
+        then from every poll answer.
 
         The registry grants `min(requested, ceiling) × reputation / 1000` slots
         (never fewer than one) and refuses a claim past that. A daemon offering
         its configured `capacity` while the grant is smaller is leased rows it
         then skips at the simulate, and is named on client challenges it cannot
         serve — so the grant caps what the poll offers. It moves with reputation,
-        which is why it is re-read every sweep; a read that fails keeps the last.
+        which is why every poll carries it; a poll that fails keeps the last.
         """
-        try:
-            rec = await self._node.get_provider(self._coord.provider_id)
-        except httpx.HTTPError as exc:
-            log.warning("provider record unreadable (%s); keeping the last known grant",
-                        type(exc).__name__)
-            return
-        self._apply_grant(rec)
-
-    def _apply_grant(self, rec: dict) -> None:
-        raw = rec.get("capacity")
         if raw is None:
             return   # a node that reports no grant: the configured capacity stands
         try:

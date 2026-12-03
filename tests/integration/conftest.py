@@ -144,12 +144,21 @@ class Emulator:
                     if (state is None or j["state"] == STATES[state])
                     and (model is None or j["model_id"] == model)
                     and (provider is None or str(j.get("provider_id")) == provider)]
-            if "free" in req.url.params:
-                # The provider poll: signed in, Open rows on the model, at most `free`.
-                assert "sign-in-with-x" in req.headers
-                assert state == "Open" and model is not None
-                jobs = jobs[: int(req.url.params["free"])]
             return httpx.Response(200, json={"jobs": jobs, "as_of_block": "1"})
+        if path == "/evm/poll" and method == "POST":
+            # The provider poll: signed in, Open rows per model, at most each
+            # model's `free` and at most `free` overall.
+            assert "sign-in-with-x" in req.headers
+            body = json.loads(req.content)
+            budget, jobs = body["free"], []
+            for offer in body["models"]:
+                rows = [j for j in self.jobs.values()
+                        if j["state"] == STATES["Open"] and j["model_id"] == str(offer["model_id"])]
+                take = rows[: max(0, min(offer["free"], budget))]
+                budget -= len(take)
+                jobs += take
+            return httpx.Response(200, json={"jobs": jobs, "capacity": self._provider_rec()["capacity"],
+                                             "as_of_block": "1"})
         if path.startswith("/ipfs/"):
             cid = path.rsplit("/", 1)[-1]
             if cid not in self.blobs:

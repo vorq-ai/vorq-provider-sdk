@@ -89,6 +89,7 @@ class FakeStack:
         self.settled = None
         self.capacity_requested = None
         self.provider_reads = 0
+        self.polls: list[dict] = []
         # The daemon's box public key, set by the test before start() so the
         # registry record matches (a mismatch is fatal). Overriding it with a
         # different key exercises the box-key-mismatch guard.
@@ -134,13 +135,18 @@ class FakeStack:
             # "recovered" and once claimed.
             wanted = {"Open": 0, "Claimed": 1}.get(req.url.params.get("state"))
             jobs = [self.job] if self.job["state"] == wanted else []
-            if "free" in req.url.params:
-                # The provider poll: signed in, Open only, at most `free`.
-                signed = json.loads(base64.b64decode(req.headers["sign-in-with-x"]))
-                assert (signed["domain"], signed["chainId"]) == (COORD, f"eip155:{CHAIN_BODY['chain_id']}")
-                assert wanted == 0 and "model" in req.url.params
-                jobs = jobs[: int(req.url.params["free"])]
             return httpx.Response(200, json={"jobs": jobs, "as_of_block": "1"})
+        if path == "/evm/poll" and req.method == "POST":
+            # The provider poll: signed in, Open only, at most `free` per model and overall.
+            signed = json.loads(base64.b64decode(req.headers["sign-in-with-x"]))
+            assert (signed["domain"], signed["chainId"]) == (COORD, f"eip155:{CHAIN_BODY['chain_id']}")
+            body = json.loads(req.content)
+            self.polls.append(body)
+            free = {int(m["model_id"]): m["free"] for m in body["models"]}
+            jobs = [self.job] if self.job["state"] == 0 and int(self.job["model_id"]) in free else []
+            jobs = jobs[: min(body["free"], free.get(MODEL_ID, 0))]
+            return httpx.Response(200, json={"jobs": jobs, "capacity": self._provider_rec()["capacity"],
+                                             "as_of_block": "1"})
         if path.startswith("/ipfs/"):
             cid = path.rsplit("/", 1)[-1]
             if cid not in self.blobs:
@@ -302,13 +308,33 @@ def test_the_daemon_waits_out_a_coordinator_door_that_pins():
     worth waiting on, and that is a different fact from a door that is working.
     """
     daemon = build_daemon(make_config(), transport=httpx.MockTransport(FakeStack().handler))
-    timeout = daemon._client.timeout
+    for client in (daemon._client, daemon._coord_client):
+        timeout = client.timeout
+        assert timeout.read is not None and timeout.read >= 60, (
+            f"the daemon abandons a coordinator door after {timeout.read}s, which is inside the "
+            "time a real object store takes to answer a settle"
+        )
+        assert timeout.connect is not None and timeout.connect <= 15
 
-    assert timeout.read is not None and timeout.read >= 60, (
-        f"the daemon abandons a coordinator door after {timeout.read}s, which is inside the "
-        "time a real object store takes to answer a settle"
-    )
-    assert timeout.connect is not None and timeout.connect <= 15
+
+def test_the_coordinator_connection_outlives_the_poll_interval(monkeypatch):
+    """httpx drops an idle connection after 5 s, the poll interval itself, so the
+    coordinator gets a client of its own that keeps one for 45 s — under the
+    coordinator's 72 s idle close and its edge's ~60 s. Nothing else shares it."""
+    class Recording(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            self.limits_given = kwargs.get("limits")
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", Recording)
+    daemon = build_daemon(make_config(), transport=httpx.MockTransport(FakeStack().handler))
+
+    coord = daemon._coord_client
+    assert coord.limits_given.keepalive_expiry == 45.0
+    assert daemon._client.limits_given is None
+    assert daemon._sched._node._http is coord
+    assert daemon._sched._escrow._http is coord
+    assert daemon._sched._http is daemon._client
 
 
 def test_a_window_with_its_own_backend_is_wired_as_a_second_driver():
@@ -344,6 +370,9 @@ async def test_daemon_requests_capacity_publishes_and_settles():
 
     await daemon.run_once()
     await daemon.join()
+    # One poll for the sweep, the floors as USD strings.
+    assert stack.polls == [{"free": 2, "models": [{"model_id": MODEL_ID, "free": 2,
+                                                   "min_rate_out": "0.6", "min_rate_in": "0.2"}]}]
     assert stack.settled is not None
     # One op, carrying the bytes. Identity is the sign-in and the signature, never
     # a body field; and the name of what was delivered is the node's to mint, so

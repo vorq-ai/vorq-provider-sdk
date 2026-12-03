@@ -193,6 +193,13 @@ def test_provider_id_key_is_silently_ignored(tmp_path):
     assert not hasattr(cfg.provider, "id")
 
 
+def test_a_model_listed_twice_is_refused(tmp_path):
+    """The poll names each model once; the coordinator refuses a repeated id."""
+    entry = MINIMAL[MINIMAL.index("  - model: m:fp8"):]
+    with pytest.raises(ConfigError, match="'m:fp8' is listed twice"):
+        load_config(write(tmp_path, MINIMAL + entry))
+
+
 def test_backend_needs_exactly_one_of_preset_or_request(tmp_path):
     both = MINIMAL.replace(
         "    backend:\n      preset: openai-chat\n      base_url: http://localhost:8000/v1\n      model: runtime-model",

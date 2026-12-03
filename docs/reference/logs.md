@@ -59,6 +59,7 @@ truncated form, in `warning` lines about a failed call.
 | `model X has no known modality …` | warning | Nothing is claimed for the model this sweep. |
 | `backend tripped after N consecutive faults; asks withdrawn for Ns` | warning | The breaker withdrew a model. |
 | `load probe … failed …`, `load probe … carries no usable sample …` | warning | A load probe produced no reading. |
-| `poll failed for model X; will retry` | warning | The poll for one model failed. |
+| `poll failed (…); will retry` | warning | The poll request failed; nothing is claimed this sweep. |
+| `poll failed for model X; will retry` | warning | Claiming one model's leased jobs failed at the coordinator. |
 | `the model catalog could not be read (…); nothing is polled this sweep` | warning | The catalog read failed. |
 | `provider.bid_filter.min_age_s is ignored …` | warning | The config sets an inert key. |

@@ -16,7 +16,7 @@ conflated once already. It belongs to the escrow seam.
 The sign-in (the x402 ``SIGN-IN-WITH-X`` header, :mod:`vorqd.siwx`) is a
 **transport gate and nothing else**. It is attached to the doors the node gates
 — ``POST /evm/ops``, ``POST /v1/files``, ``PUT /evm/asks`` and the provider poll
-(``GET /evm/jobs`` with ``free``) — and to nothing else, because nothing else is
+(``POST /evm/poll``) — and to nothing else, because nothing else is
 gated: the public job book, the provider directory, the catalog, the allowlist,
 the chain context and the advisory claim simulate are all public reads.
 Authority over an op is the op's own signature, which the node recovers and the
@@ -127,6 +127,16 @@ class OpResult:
             block_number=None if block is None else int(block),
             result_cid=d.get("result_cid"),
         )
+
+
+@dataclass(frozen=True)
+class PollOffer:
+    """One model's entry in the sweep's poll; the floors are atomic."""
+
+    model_id: int
+    free: int
+    min_rate_out: int
+    min_rate_in: int | None = None
 
 
 @dataclass(frozen=True)
@@ -473,32 +483,27 @@ class NodeClient:
 
     # -- reads ------------------------------------------------------------- #
 
-    async def list_open_jobs(
-        self,
-        model_id: int,
-        *,
-        free: int | None = None,
-        min_rate_in: int | None = None,
-        min_rate_out: int | None = None,
-    ) -> list[EvmJob]:
-        """The open book for one model, narrowed to what this daemon can act on.
+    async def poll(self, free: int, offers: Sequence[PollOffer]) -> tuple[list[EvmJob], Any]:
+        """The sweep's poll: ``POST /evm/poll`` under the sign-in, every model at once.
 
-        With ``free`` this is the sweep's poll: ``GET /evm/jobs?state=Open&model=…&free=N``
-        under the sign-in. The coordinator leases this provider the oldest open
-        rows that clear the filters — at most ``free``, the slots the daemon can
-        start now, counting what it already holds — and answers only those.
-        Nobody else is handed them until the lease lapses. The same call is the
-        daemon's heartbeat: ``free`` goes on record as its presence, and a
-        daemon that stops polling stops being named on a challenge. The node
-        resolves the caller from the header on every request, so no provider id
-        is ever sent, and answers ``403 not_registered`` — raised as
-        :class:`NotRegisteredError` — when the wallet is no provider's operator.
+        The coordinator leases this provider the oldest open rows that clear
+        each offer's floors — at most the offer's ``free`` for its model, and at
+        most ``free`` across all of them, the slots the daemon can start now,
+        counting what it already holds — and answers only those, as one flat
+        list. Nobody else is handed them until the lease lapses. The same call
+        is the daemon's heartbeat: each offer's ``free`` goes on record as its
+        presence for that model, and a daemon that stops polling stops being
+        named on a challenge. The node resolves the caller from the header on
+        every request, so no provider id is ever sent, and answers ``403
+        not_registered`` — raised as :class:`NotRegisteredError` — when the
+        wallet is no provider's operator.
 
-        Without ``free`` it is the public book, as anyone reads it.
+        The answer's ``capacity`` is the grant the registry holds for this
+        provider, as sent, or ``None`` while the node has no record of it.
 
-        ``model_id``, never a model name. The filters are an **optimisation, not
-        a guarantee**: a lease is short (about 20 s) and advisory, a row claimed
-        by somebody else anyway is refused at the chain like any lost race, and
+        The filters are an **optimisation, not a guarantee**: a lease is short
+        (about 20 s) and advisory, a row claimed by somebody else anyway is
+        refused at the chain like any lost race, and
         :meth:`~vorqd.scheduler.Scheduler.profitable` remains the boundary on
         every row that comes back.
 
@@ -508,23 +513,22 @@ class NodeClient:
         would read as one.
         """
         decimals = (await self.chain_context()).decimals
-        params: dict[str, str] = {"state": "Open", "model": str(int(model_id))}
-        if free is not None:
-            params["free"] = str(int(free))
-        if min_rate_out is not None:
-            params["min_rate_out"] = format_usd(min_rate_out, decimals)
-        if min_rate_in is not None:
-            params["min_rate_in"] = format_usd(min_rate_in, decimals)
-        if free is None:
-            return self._jobs(await self._read("/evm/jobs", params=params), decimals)
-        resp = await self._authed("GET", "/evm/jobs", params=params)
+        models = []
+        for offer in offers:
+            entry = {"model_id": int(offer.model_id), "free": int(offer.free),
+                     "min_rate_out": format_usd(offer.min_rate_out, decimals)}
+            if offer.min_rate_in is not None:
+                entry["min_rate_in"] = format_usd(offer.min_rate_in, decimals)
+            models.append(entry)
+        resp = await self._authed("POST", "/evm/poll", json={"free": int(free), "models": models})
         if resp.status_code == 403 and _code(resp) == "not_registered":
             raise NotRegisteredError(
                 f"the coordinator refused the poll: {self.address} is not a registered provider "
                 f"({_message(resp)})"
             )
         resp.raise_for_status()
-        return self._jobs(resp.json(), decimals)
+        body = resp.json()
+        return self._jobs(body, decimals), body.get("capacity")
 
     async def list_claimed_jobs(self, provider_id: int) -> list[EvmJob]:
         """Jobs this provider claimed and has not settled — the boot-recovery read.

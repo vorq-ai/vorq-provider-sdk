@@ -4,6 +4,25 @@ All notable changes to `vorqd` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] — unreleased
+
+A breaking release: it needs a coordinator that serves `POST /evm/poll`.
+
+### Changed
+
+- One poll per sweep: `POST /evm/poll` under the sign-in, carrying the global `free` and every
+  served model's offer (`model_id`, `free`, `min_rate_out`, optional `min_rate_in`, floors as
+  USD strings). It replaces the per-model `GET /evm/jobs?free=` poll and the per-sweep
+  `GET /evm/providers/{id}` read: the answer carries the leased jobs and the granted
+  `capacity`, which caps the next sweep's offer. The grant on record is also applied at
+  startup. A failed poll logs `poll failed (…); will retry` once and claims nothing that sweep.
+- The coordinator gets an HTTP client of its own that keeps idle connections for 45 s (httpx's
+  default is 5 s, the poll interval); backends and the IPFS gateway keep the existing client.
+
+### Removed
+
+- `NodeClient.list_open_jobs`, including its unsigned public-book mode.
+
 ## [0.3.1] — 2026-12-03
 
 ### Added

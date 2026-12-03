@@ -1,3 +1,3 @@
 """vorqd — the VORQ provider daemon."""
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"

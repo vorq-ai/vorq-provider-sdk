@@ -135,7 +135,7 @@ class EvmJob:
     # modality has not been resolved yet, NOT a safe default: running media work
     # as text skips the units_out clamp and settles at the full cap, which is
     # exactly the underpay/overcharge the design refuses. A model the scheduler
-    # cannot name is not claimed at all (``_poll_model`` skips it before the
+    # cannot name is not claimed at all (``_offer`` skips it before the
     # claim), so no job ever reaches execution on this placeholder.
     modality: str = "text"
 

@@ -147,8 +147,10 @@ class FakeNode:
         self.block_time = 2_000
         self.bound = None
         self.ops: list[tuple[str, dict, str]] = []
-        # Every open-book read, with the exact filters it carried.
+        # Every model's offer in every poll, with the exact filters it carried.
         self.job_queries: list[dict] = []
+        # Every poll request: the global `free` and how many offers it carried.
+        self.polls: list[dict] = []
         self.simulations: list[tuple[str, str]] = []
         self.settled = []
         self.settle_payloads = []
@@ -172,24 +174,33 @@ class FakeNode:
 
     # -- reads ------------------------------------------------------------- #
 
-    async def list_open_jobs(self, model_id, *, free=None, min_rate_in=None, min_rate_out=None):
-        """``GET /evm/jobs?state=Open&free=…`` — the sweep's poll.
+    async def poll(self, free, offers):
+        """``POST /evm/poll`` — the sweep's one request.
 
-        The real node leases this provider the oldest open rows that clear its
-        floors, at most ``free`` of them, and never a row designated to somebody
-        else. Insertion order stands in for the book's own order.
+        The real node leases this provider the oldest open rows that clear each
+        offer's floors, at most the offer's ``free`` for its model and ``free``
+        across all of them, in offer order, and never a row designated to
+        somebody else. Insertion order stands in for the book's own order. The
+        grant rides on the answer.
         """
-        assert isinstance(model_id, int), "the book is addressed by model id, never by name"
-        name = self._name(model_id)
-        self.job_queries.append({"model_id": model_id, "free": free,
-                                 "min_rate_in": min_rate_in, "min_rate_out": min_rate_out})
-        rows = [j for j in self._jobs.values() if j.state == "Open" and j.model == name]
-        rows = [j for j in rows if (getattr(j, "designated", 0) or 0) in (0, PROVIDER_ID)]
-        if min_rate_out is not None:
-            rows = [j for j in rows if int(j.rate_out or 0) >= min_rate_out]
-        if min_rate_in is not None:
-            rows = [j for j in rows if int(j.rate_in or 0) >= min_rate_in]
-        return rows if free is None else rows[:free]
+        self.polls.append({"free": free, "offers": len(offers)})
+        budget, leased = free, []
+        for offer in offers:
+            model_id = offer.model_id
+            assert isinstance(model_id, int), "the book is addressed by model id, never by name"
+            name = self._name(model_id)
+            self.job_queries.append({"model_id": model_id, "free": offer.free,
+                                     "min_rate_in": offer.min_rate_in,
+                                     "min_rate_out": offer.min_rate_out})
+            rows = [j for j in self._jobs.values() if j.state == "Open" and j.model == name]
+            rows = [j for j in rows if (getattr(j, "designated", 0) or 0) in (0, PROVIDER_ID)]
+            rows = [j for j in rows if int(j.rate_out or 0) >= offer.min_rate_out]
+            if offer.min_rate_in is not None:
+                rows = [j for j in rows if int(j.rate_in or 0) >= offer.min_rate_in]
+            rows = rows[:max(0, min(offer.free, budget))]
+            budget -= len(rows)
+            leased += rows
+        return leased, self.provider_rec.get("capacity")
 
     async def list_claimed_jobs(self, provider):
         self.claimed_lists = getattr(self, "claimed_lists", 0) + 1
@@ -721,10 +732,12 @@ async def test_a_labelled_job_settles_with_its_label_still_on_it():
 class LeakyNode(FakeNode):
     """A node whose poll answer includes rows designated to another provider."""
 
-    async def list_open_jobs(self, model_id, *, free, **filters):
-        name = self._name(model_id)
-        rows = [j for j in self._jobs.values() if j.state == "Open" and j.model == name]
-        return rows[:free]
+    async def poll(self, free, offers):
+        rows = []
+        for offer in offers:
+            name = self._name(offer.model_id)
+            rows += [j for j in self._jobs.values() if j.state == "Open" and j.model == name][:offer.free]
+        return rows, None
 
 
 async def test_skips_jobs_designated_to_another_provider():
@@ -934,7 +947,7 @@ async def test_a_media_bid_is_never_judged_on_its_input_units():
 async def test_a_media_bid_that_prices_its_input_is_still_never_judged_by_weight():
     """The trap in the pre-claim gate: `EvmJob.modality` is a *placeholder* until
     `_ingest` stamps it, so a media job reads as `"text"` for the whole of
-    `_poll_model`. The gate therefore cannot ask the job what it is — it has to be
+    `_take`. The gate therefore cannot ask the job what it is — it has to be
     told, from the model the sweep is polling for.
 
     Nothing on the shipped catalog prices a media input side today, so `rate_in`
@@ -1792,7 +1805,7 @@ async def test_a_poll_refused_as_not_registered_stops_the_sweep():
     clock = Clock()
 
     class Deregistered(FakeNode):
-        async def list_open_jobs(self, model_id, **kwargs):
+        async def poll(self, free, offers):
             raise NotRegisteredError("the coordinator refused the poll")
 
     sched = make_scheduler(make_config([text_model()]), Deregistered([], clock), FakeDriver(), clock)
@@ -1805,7 +1818,7 @@ async def test_startup_binds_the_catalog_before_the_first_poll():
 
     The book is polled by model id and the ask book quotes ids and seconds, so a
     daemon that reached a poll with an unbound catalog could name neither. The
-    binding is handed to the node itself, which is what makes ``list_open_jobs``
+    binding is handed to the node itself, which is what makes ``poll``
     able to translate a row back into the operator's own model name.
     """
     clock = Clock()
@@ -4289,8 +4302,9 @@ class DisobedientNode(FakeNode):
     care: the filters are an optimisation and `profitable` is the boundary.
     """
 
-    async def list_open_jobs(self, model_id, *, free, **_filters):
-        return await FakeNode.list_open_jobs(self, model_id, free=free)
+    async def poll(self, free, offers):
+        return await FakeNode.poll(self, free, [
+            dataclasses.replace(o, min_rate_out=0, min_rate_in=None) for o in offers])
 
 
 def test_a_configured_bid_age_is_accepted_and_reported_as_ignored(caplog):
@@ -4388,22 +4402,25 @@ async def test_a_full_daemon_still_polls_and_reports_no_free_slot():
 class GreedyNode(FakeNode):
     """A node that leases every open row, whatever `free` asked for."""
 
-    async def list_open_jobs(self, model_id, *, free, **filters):
-        self.job_queries.append({"model_id": model_id, "free": free})
-        name = self._name(model_id)
-        return [j for j in self._jobs.values() if j.state == "Open" and j.model == name]
+    async def poll(self, free, offers):
+        rows = []
+        for offer in offers:
+            self.job_queries.append({"model_id": offer.model_id, "free": offer.free})
+            name = self._name(offer.model_id)
+            rows += [j for j in self._jobs.values() if j.state == "Open" and j.model == name]
+        return rows, self.provider_rec.get("capacity")
 
 
 class BlinkingNode(FakeNode):
-    """A node whose provider record is unreadable for one read."""
+    """A node whose poll fails at the transport for one request."""
 
     fail_next = False
 
-    async def get_provider(self, provider_id):
+    async def poll(self, free, offers):
         if self.fail_next:
             self.fail_next = False
             raise httpx.ConnectError("down")
-        return await super().get_provider(provider_id)
+        return await super().poll(free, offers)
 
 
 def _granted(n):
@@ -4416,24 +4433,40 @@ async def test_free_is_capped_by_the_slots_the_network_grants():
     """The registry grants `min(requested, ceiling) × reputation / 1000` slots and
     refuses a claim past that. A daemon offering its configured capacity while
     the grant is smaller is leased rows it then skips at the simulate, and is
-    named on client challenges it cannot serve — so the grant caps the poll."""
+    named on client challenges it cannot serve — so the grant caps the poll.
+    It rides on each poll's answer, so it caps the next sweep's offer."""
     clock = Clock()
     chain = FakeNode([], clock, provider_rec=_granted(1))
     metrics = FakeMetrics()
     sched = make_scheduler(make_config([text_model()], capacity=4), chain, FakeDriver(), clock,
                            metrics)
     await sched.run_once()
+    assert chain.job_queries[-1]["free"] == 4   # no grant read yet: the configured capacity
+    assert metrics.granted == 1                 # ...and the answer carried one
+    await sched.run_once()
     assert chain.job_queries[-1]["free"] == 1
-    assert metrics.granted == 1
+    assert chain.polls[-1]["free"] == 1
 
     chain.provider_rec["capacity"] = "3"     # reputation grew: the grant moves with it
     await sched.run_once()
-    assert chain.job_queries[-1]["free"] == 3
     assert metrics.granted == 3
+    await sched.run_once()
+    assert chain.job_queries[-1]["free"] == 3
 
     chain.provider_rec["capacity"] = "9"     # a grant above capacity is capacity
     await sched.run_once()
+    await sched.run_once()
     assert chain.job_queries[-1]["free"] == 4
+
+
+async def test_startup_applies_the_grant_on_record_before_the_first_poll():
+    clock = Clock()
+    chain = FakeNode([], clock, provider_rec=_on_record(capacity=1))
+    sched = _startup_scheduler(chain, make_config([text_model()], capacity=4), clock)
+    await sched.startup()
+    await sched.run_once()
+    assert chain.job_queries[-1]["free"] == 1
+    assert chain.polls[-1]["free"] == 1
 
 
 async def test_the_grant_bounds_claims_not_only_the_poll():
@@ -4455,14 +4488,47 @@ async def test_a_record_without_a_grant_leaves_capacity_alone():
     assert chain.job_queries[-1]["free"] == 4
 
 
-async def test_an_unreadable_record_keeps_the_last_grant():
+async def test_a_failed_poll_keeps_the_last_grant():
     clock = Clock()
     chain = BlinkingNode([], clock, provider_rec=_granted(2))
     sched = make_scheduler(make_config([text_model()], capacity=4), chain, FakeDriver(), clock)
     await sched.run_once()
     chain.fail_next = True
     await sched.run_once()
-    assert [q["free"] for q in chain.job_queries][-2:] == [2, 2]
+    await sched.run_once()
+    assert [q["free"] for q in chain.job_queries] == [4, 2]
+
+
+async def test_one_poll_per_sweep_carries_every_model():
+    clock = Clock()
+    chain = FakeNode([], clock)
+    config = make_config([text_model("model-a:fp8"), text_model("model-b:fp8")], capacity=4)
+    sched = make_scheduler(config, chain, FakeDriver(), clock)
+    await sched.run_once()
+    assert chain.polls == [{"free": 4, "offers": 2}]
+    assert [q["model_id"] for q in chain.job_queries] == [MODEL_IDS["model-a:fp8"],
+                                                          MODEL_IDS["model-b:fp8"]]
+
+    sched._inflight = 3                     # the global `free` is what is left of the slots
+    await sched.run_once()
+    assert chain.polls[-1] == {"free": 1, "offers": 2}
+
+
+async def test_a_failed_poll_takes_nothing_for_any_model_and_the_next_sweep_recovers(caplog):
+    clock = Clock()
+    a, b = open_text_job("a", model="model-a:fp8"), open_text_job("b", model="model-b:fp8")
+    chain = BlinkingNode([a, b], clock)
+    config = make_config([text_model("model-a:fp8"), text_model("model-b:fp8")], capacity=4)
+    sched = make_scheduler(config, chain, FakeDriver(), clock)
+    chain.fail_next = True
+    with caplog.at_level("WARNING"):
+        await sched.run_once()
+    assert [op for op, _, _ in chain.ops] == []
+    assert sum("poll failed (ConnectError)" in r.getMessage() for r in caplog.records) == 1
+
+    await sched.run_once()
+    await sched.join()
+    assert {job_id for job_id, _, _ in chain.settled} == {a.job_id, b.job_id}
 
 
 class HangingDriver:

@@ -37,7 +37,7 @@ from .state import InflightStore
 from .sync import SyncService
 
 
-#: The daemon's one HTTP client speaks to two kinds of door, and httpx's default
+#: The daemon's HTTP clients speak to two kinds of door, and httpx's default
 #: five seconds is wrong for both.
 #:
 #: `POST /evm/ops` is not a database write: on the settle branch the coordinator
@@ -62,12 +62,19 @@ from .sync import SyncService
 #: inside the job's SLA window.
 HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=900.0, write=900.0, pool=10.0)
 
+#: How long an idle coordinator connection stays pooled. Under the coordinator's
+#: own 72 s idle close and its public edge's ~60 s, so the daemon drops it first;
+#: the poll every few seconds keeps it in use.
+COORD_KEEPALIVE_S = 45.0
+
 
 class Daemon:
-    def __init__(self, config: VorqdConfig, client: httpx.AsyncClient, scheduler: Scheduler, ops: OpsServer,
+    def __init__(self, config: VorqdConfig, client: httpx.AsyncClient, coord_client: httpx.AsyncClient,
+                 scheduler: Scheduler, ops: OpsServer,
                  sync: SyncService | None = None, sync_server: SyncServer | None = None):
         self._config = config
         self._client = client
+        self._coord_client = coord_client
         self._sched = scheduler
         self._ops = ops
         self._sync = sync
@@ -126,12 +133,13 @@ class Daemon:
         self._sched.close()
         await self._ops.stop()
         await self._client.aclose()
+        await self._coord_client.aclose()
 
 
 def build_daemon(
     config: VorqdConfig,
     *,
-    transport: httpx.BaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
     clock=time.time,
     driver_kwargs: dict | None = None,
 ) -> Daemon:
@@ -139,14 +147,21 @@ def build_daemon(
         httpx.AsyncClient(transport=transport, timeout=HTTP_TIMEOUT) if transport is not None
         else httpx.AsyncClient(timeout=HTTP_TIMEOUT)
     )
+    # The coordinator's own client; everything else keeps httpx's default pool.
+    coord_limits = httpx.Limits(keepalive_expiry=COORD_KEEPALIVE_S)
+    coord_client = (
+        httpx.AsyncClient(transport=transport, timeout=HTTP_TIMEOUT, limits=coord_limits)
+        if transport is not None
+        else httpx.AsyncClient(timeout=HTTP_TIMEOUT, limits=coord_limits)
+    )
     api_url = config.provider.api_url
     signer = WalletSigner(config.provider.wallet_key)
-    coord = CoordinatorClient(client, api_url, signer)
+    coord = CoordinatorClient(coord_client, api_url, signer)
     # The node is the daemon's one chain collaborator: it reads the book, the
     # catalog and the provider directory, relays what this daemon signs and pays
     # the gas for it. It shares the coordinator client, so the cached sign-in
     # header and the provider id read at startup are one object's.
-    node = NodeClient(client, api_url, signer, coordinator=coord)
+    node = NodeClient(coord_client, api_url, signer, coordinator=coord)
 
     async def chain_id() -> int:
         return (await node.chain_context()).chain_id
@@ -155,7 +170,7 @@ def build_daemon(
     # request this wallet signs. The URL defaults to the node's own — the node
     # serves the escrow today — and the chain id is read once, lazily, because
     # `GET /evm/chain` cannot be read while the wiring is being built.
-    escrow = HttpEscrowRelease(client, config.provider.escrow_url or api_url, signer, chain_id)
+    escrow = HttpEscrowRelease(coord_client, config.provider.escrow_url or api_url, signer, chain_id)
     kw = driver_kwargs or {}
 
     cipher = evidence = None
@@ -216,13 +231,13 @@ def build_daemon(
             for m in config.models if m.sync is not None
         })
         sync_server = SyncServer(sync, config.provider.sync.port, config.provider.sync.url)
-    daemon = Daemon(config, client, scheduler, ops=None,  # type: ignore[arg-type]
+    daemon = Daemon(config, client, coord_client, scheduler, ops=None,  # type: ignore[arg-type]
                     sync=sync, sync_server=sync_server)
     daemon._ops = OpsServer(metrics, daemon._healthy, config.provider.metrics_port)
     return daemon
 
 
-async def serve(config: VorqdConfig, *, transport: httpx.BaseTransport | None = None) -> None:
+async def serve(config: VorqdConfig, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
     configure_logging(config.provider.log_level)
     configure_error_reporting()
     daemon = build_daemon(config, transport=transport)

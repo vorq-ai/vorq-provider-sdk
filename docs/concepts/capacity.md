@@ -21,7 +21,8 @@ at 1000 fills its whole capacity from its first claim. One registered at 200 and
 slots holds 1 slot until about 60 settled jobs, 2 until about 110, and all 4 at full
 reputation.
 
-The daemon reads the grant every sweep and never offers more than it. When the grant is below
+The daemon reads the grant at startup and from every poll's answer, and never offers more
+than it. When the grant is below
 `capacity`, it logs `the network grants N of the M slots configured`, and
 `vorqd_capacity_granted` shows the grant.
 

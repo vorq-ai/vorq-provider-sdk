@@ -290,7 +290,7 @@ def test_a_container_carries_exactly_the_plaintext_its_length_names(size):
 
 
 def test_bytes_too_short_to_be_a_container_carry_no_payload():
-    """Never negative. The caller is `_poll_model`, which subtracts this from a
+    """Never negative. The caller is `_take`, which subtracts this from a
     declared allowance — a negative would read as a payload smaller than nothing
     and quietly turn the guard off for the one input that is malformed.
     """
