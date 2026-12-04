@@ -16,8 +16,9 @@ from vorqd.errors import SyncRefused
 from vorqd.limits import Breaker, RetryPolicy, Throttle
 from vorqd.node import ModelResolver, SyncHold
 from vorqd.serve import build_app
-from vorqd.sync import (DEFAULT_MAX_TOKENS, PAYMENT_REQUIRED_HEADER, UNPAID_PROBES,
-                        UPSTREAM_FAILED_EVENT, StreamReply, SyncService)
+from vorqd.sync import (ATTESTATION_READS, DEFAULT_MAX_TOKENS, PAYMENT_REQUIRED_HEADER,
+                        SERVED_CAP, SERVED_TTL_S, UNPAID_PROBES, UPSTREAM_FAILED_EVENT,
+                        Passthrough, StreamReply, SyncService)
 
 from .test_backend import _sse
 
@@ -521,3 +522,225 @@ async def test_the_server_binds_starts_and_stops():
     finally:
         await server.stop()
     await asyncio.sleep(0)
+
+
+# --- attestation ------------------------------------------------------------------------
+
+NONCE = "0f" * 32
+REPORT = b'{"gateway_attestation": {"request_nonce": "x"},  "model_attestations": []}'
+SIGNED = b'{"text": "a:b", "signature": "0x1", "signing_algo": "ecdsa"}'
+
+
+class Host:
+    """An ``attestation`` backend: the chat stream plus its two GET routes, recorded."""
+
+    def __init__(self, chat=((200, _sse(*CHUNKS)),)):
+        self.chat = list(chat)
+        self.chats = 0
+        self.gets: list[httpx.Request] = []
+        self.answers: dict[str, tuple[int, bytes]] = {
+            "/v1/attestation/report": (200, REPORT), "/v1/signature/c1": (200, SIGNED)}
+        self.gate: asyncio.Event | None = None
+        self.down = False
+
+    async def __call__(self, req: httpx.Request) -> httpx.Response:
+        if req.method == "POST":
+            self.chats += 1
+            status, content = self.chat[min(self.chats - 1, len(self.chat) - 1)]
+            return httpx.Response(status, headers={"content-type": "text/event-stream"},
+                                  content=content)
+        self.gets.append(req)
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.down:
+            raise httpx.ConnectError("down")
+        status, content = self.answers.get(req.url.path, (404, b"{}"))
+        return httpx.Response(status, content=content)
+
+
+def _attested(host=None, *, sched=None):
+    host = host or Host()
+    now = [1000.0]
+    config = _config()
+    be = BackendConfig(preset="openai-chat", stream=True, attestation=True,
+                       params={"base_url": "http://up/v1", "model": "rt", "api_key": "k"})
+    config.models[0] = ModelConfig(model=MODEL, backend=be, slas=config.models[0].slas)
+    driver = BackendDriver.from_config(
+        httpx.AsyncClient(transport=httpx.MockTransport(host)), be)
+    node = FakeNode()
+    svc = SyncService(config, node, sched or FakeSched(), {MODEL: driver}, sleep=no_sleep,
+                      clock=lambda: now[0])
+    return svc, host, now
+
+
+async def _served(svc):
+    await _drain(await _call(svc, _body(stream=True)))
+    await svc.join()
+
+
+async def test_a_served_completion_signature_is_passed_through_from_the_host():
+    svc, host, _ = _attested()
+    await _served(svc)
+    reply = await svc.signature("c1")
+    assert isinstance(reply, Passthrough) and reply.content == SIGNED
+    (req,) = host.gets
+    assert str(req.url.copy_with(query=None)) == "http://up/v1/signature/c1"
+    assert dict(req.url.params) == {"model": "rt", "signing_algo": "ecdsa"}
+    assert req.headers["authorization"] == "Bearer k"
+
+
+async def test_an_unknown_completion_is_404_and_asks_the_host_nothing():
+    svc, host, _ = _attested()
+    reply = await svc.signature("c-other")
+    assert reply.status == 404 and reply.body["error"]["code"] == "unknown_completion"
+    assert host.gets == []
+
+
+async def test_a_served_completion_is_forgotten_after_ten_minutes():
+    svc, host, now = _attested()
+    await _served(svc)
+    now[0] += SERVED_TTL_S - 1
+    assert isinstance(await svc.signature("c1"), Passthrough)
+    now[0] += 1
+    assert (await svc.signature("c1")).status == 404 and len(host.gets) == 1
+
+
+async def test_the_remembered_ids_are_capped_oldest_first():
+    svc, _, _ = _attested()
+    for i in range(SERVED_CAP + 1):
+        svc._remember(f"id{i}", MODEL)
+    assert len(svc._served) == SERVED_CAP and "id0" not in svc._served and "id1" in svc._served
+
+
+@pytest.mark.parametrize("chat", [
+    [(500, b"boom")],
+    [(200, _sse(CHUNKS[0], CHUNKS[1], {"error": {"message": "worker died"}}))],
+    [(200, _sse(CHUNKS[0], CHUNKS[1]))],                  # cut off: no finish, no [DONE]
+])
+async def test_a_failed_or_cut_off_stream_is_not_remembered(chat):
+    svc, host, _ = _attested(Host(chat))
+    await _call(svc, _body(stream=True))
+    await svc.join()
+    assert (await svc.signature("c1")).status == 404 and host.gets == []
+
+
+async def test_a_completion_id_that_is_no_string_is_not_remembered_and_the_call_is_charged():
+    chunks = [{**c, "id": {"x": 1}} if isinstance(c, dict) else c for c in CHUNKS]
+    svc, _, _ = _attested(Host([(200, _sse(*chunks))]))
+    await _drain(await _call(svc, _body(stream=True)))
+    await svc.join()
+    assert len(svc._node.charges) == 1 and not svc._served
+
+
+async def test_signature_reads_share_the_in_flight_limit():
+    host = Host()
+    svc, _, _ = _attested(host)
+    await _served(svc)
+    host.gate = asyncio.Event()
+    reads = [asyncio.create_task(svc.signature("c1")) for _ in range(ATTESTATION_READS)]
+    await asyncio.sleep(0.01)
+    for reply in (await svc.signature("c1"), await svc.attestation_report(MODEL, NONCE)):
+        assert (reply.status, reply.body["error"]["code"]) == (429, "busy")
+    assert len(host.gets) == ATTESTATION_READS
+
+    host.gate.set()
+    assert all(isinstance(r, Passthrough) for r in await asyncio.gather(*reads))
+    assert isinstance(await svc.signature("c1"), Passthrough)
+
+
+async def test_only_streamed_calls_to_an_attestation_backend_are_remembered():
+    svc, _, _ = _attested()
+    await _call(svc, _body(stream=False))
+    await svc.join()
+    assert (await svc.signature("c1")).status == 404
+
+    plain, _, _, _ = _service()
+    await _drain(await _call(plain, _body(stream=True)))
+    await plain.join()
+    assert (await plain.signature("c1")).status == 404
+
+
+async def test_the_hosts_404_and_failures_on_a_signature():
+    host = Host()
+    svc, _, _ = _attested(host)
+    await _served(svc)
+    host.answers["/v1/signature/c1"] = (404, b"{}")
+    assert (await svc.signature("c1")).body["error"]["code"] == "unknown_completion"
+    host.answers["/v1/signature/c1"] = (500, b"{}")
+    reply = await svc.signature("c1")
+    assert reply.status == 502 and reply.body["error"]["code"] == "upstream_failed"
+    host.down = True
+    assert (await svc.signature("c1")).status == 502
+
+
+async def test_the_report_is_passed_through_from_the_host():
+    svc, host, _ = _attested()
+    reply = await svc.attestation_report(MODEL, NONCE)
+    assert isinstance(reply, Passthrough) and reply.content == REPORT
+    (req,) = host.gets
+    assert str(req.url.copy_with(query=None)) == "http://up/v1/attestation/report"
+    assert dict(req.url.params) == {"nonce": NONCE, "model": "rt", "signing_algo": "ecdsa"}
+    assert req.headers["authorization"] == "Bearer k"
+
+
+@pytest.mark.parametrize("model, nonce, status, code", [
+    (None, NONCE, 400, "invalid_request"),
+    (MODEL, None, 400, "invalid_request"),
+    (MODEL, NONCE[:-1], 400, "invalid_request"),
+    (MODEL, NONCE.upper(), 400, "invalid_request"),
+    (MODEL, "zz" * 32, 400, "invalid_request"),
+    ("nope", NONCE, 404, "no_attestation"),
+    (PLAIN, NONCE, 404, "no_attestation"),               # not on the sync tier
+])
+async def test_a_report_read_refused_asks_the_host_nothing(model, nonce, status, code):
+    svc, host, _ = _attested()
+    reply = await svc.attestation_report(model, nonce)
+    assert (reply.status, reply.body["error"]["code"]) == (status, code)
+    assert host.gets == []
+
+
+async def test_a_backend_without_attestation_serves_no_report():
+    svc, _, _, seen = _service()
+    reply = await svc.attestation_report(MODEL, NONCE)
+    assert (reply.status, reply.body["error"]["code"]) == (404, "no_attestation") and seen == []
+
+
+async def test_a_report_the_host_fails_is_502():
+    host = Host()
+    host.answers["/v1/attestation/report"] = (503, b"busy")
+    svc, _, _ = _attested(host)
+    assert (await svc.attestation_report(MODEL, NONCE)).body["error"]["code"] == "upstream_failed"
+    host.down = True
+    assert (await svc.attestation_report(MODEL, NONCE)).status == 502
+
+
+async def test_report_reads_past_the_limit_answer_429():
+    host = Host()
+    host.gate = asyncio.Event()
+    svc, _, _ = _attested(host)
+    reads = [asyncio.create_task(svc.attestation_report(MODEL, NONCE))
+             for _ in range(ATTESTATION_READS)]
+    await asyncio.sleep(0.01)
+    reply = await svc.attestation_report(MODEL, NONCE)
+    assert (reply.status, reply.body["error"]["code"]) == (429, "busy")
+    assert reply.headers["Retry-After"] == "1" and len(host.gets) == ATTESTATION_READS
+
+    host.gate.set()
+    assert all(isinstance(r, Passthrough) for r in await asyncio.gather(*reads))
+    assert isinstance(await svc.attestation_report(MODEL, NONCE), Passthrough)
+
+
+async def test_the_door_serves_both_routes_cross_origin():
+    svc, _, _ = _attested()
+    await _served(svc)
+    origin = {"Origin": "https://app.example"}
+    async with _client(svc) as client:
+        report = await client.get("/v1/attestation/report",
+                                  params={"model": MODEL, "nonce": NONCE}, headers=origin)
+        signed = await client.get("/v1/signature/c1", headers=origin)
+        unknown = await client.get("/v1/signature/c2", headers=origin)
+    assert (report.status_code, report.content) == (200, REPORT)
+    assert report.headers["content-type"] == "application/json"
+    assert (signed.status_code, signed.content) == (200, SIGNED)
+    assert unknown.status_code == 404 and unknown.json()["error"]["code"] == "unknown_completion"
+    assert all(r.headers["access-control-allow-origin"] == "*" for r in (report, signed, unknown))

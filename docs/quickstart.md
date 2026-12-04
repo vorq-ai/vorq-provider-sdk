@@ -110,7 +110,7 @@ Add `compose.yaml`
 ```yaml
 services:
   vorqd:
-    image: ghcr.io/vorq-ai/vorq-provider-sdk:0.3.2
+    image: ghcr.io/vorq-ai/vorq-provider-sdk:0.3.3
     platform: linux/amd64
     restart: unless-stopped
     stop_grace_period: 600s

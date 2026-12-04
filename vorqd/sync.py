@@ -34,7 +34,9 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import AsyncIterator
 
@@ -44,7 +46,7 @@ from . import media_units
 from .backend import ChatStream, text_image_count
 from .config import ModelConfig, VorqdConfig
 from .errors import BackendError, BackendExhausted, MediaInputRefused, SyncRefused
-from .limits import retry_delay
+from .limits import SYNC, retry_delay
 from .node import NodeClient, SyncHold
 
 log = logging.getLogger("vorqd")
@@ -76,6 +78,16 @@ UPSTREAM_FAILED_EVENT = (
     b'"param":null,"code":"upstream_failed"}}\n\n'
 )
 
+#: Report and signature reads in flight at once; past it a read is answered ``429``.
+ATTESTATION_READS = 8
+
+#: How long, and how many, served completion ids of ``attestation`` backends
+#: are remembered for ``GET /v1/signature/{id}``.
+SERVED_TTL_S = 600.0
+SERVED_CAP = 4096
+
+_NONCE = re.compile(r"[0-9a-f]{64}")
+
 
 @dataclass(frozen=True)
 class Reply:
@@ -84,6 +96,13 @@ class Reply:
     status: int
     body: dict
     headers: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Passthrough:
+    """A ``200`` whose JSON body is an upstream's, byte for byte."""
+
+    content: bytes
 
 
 @dataclass(frozen=True)
@@ -207,6 +226,9 @@ class SyncService:
         self._clock = clock
         self._calls: set[asyncio.Task] = set()
         self._probes = 0
+        self._reads = 0
+        #: completion id -> (model, expiry), oldest first.
+        self._served: OrderedDict[str, tuple[str, float]] = OrderedDict()
 
     # -- GET /v1/models ------------------------------------------------------
 
@@ -335,6 +357,60 @@ class SyncService:
                       type(exc).__name__, extra={"request_id": hold.id})
         return _out_of_contract(f"hold {hold.id} taken without payment")
 
+    # -- attestation ----------------------------------------------------------
+
+    def _remember(self, completion_id: str, model: str) -> None:
+        """A served completion of an ``attestation`` backend, for :meth:`signature`."""
+        now = self._clock()
+        self._served.pop(completion_id, None)
+        self._served[completion_id] = (model, now + SERVED_TTL_S)
+        while self._served and (len(self._served) > SERVED_CAP
+                                or next(iter(self._served.values()))[1] <= now):
+            self._served.popitem(last=False)
+
+    async def attestation_report(self, model: str | None, nonce: str | None) -> Reply | Passthrough:
+        """``GET /v1/attestation/report``: the host's report for ``model``, bound to ``nonce``."""
+        if not model:
+            return _invalid("'model' is required", param="model")
+        if nonce is None or not _NONCE.fullmatch(nonce):
+            return _invalid("'nonce' must be 64 lowercase hex characters", param="nonce")
+        served = self._models.get(model)
+        if served is None or not served.backend_for(SYNC).attestation:
+            return _invalid("this endpoint serves no attested model of that name", param="model",
+                            code="no_attestation", status=404)
+        return await self._upstream(model, "/attestation/report", {"nonce": nonce}, not_found=None)
+
+    async def signature(self, completion_id: str) -> Reply | Passthrough:
+        """``GET /v1/signature/{id}``: the host's signature over a completion served here."""
+        entry = self._served.get(completion_id)
+        unknown = _invalid("no completion with this id was served here, or not yet signed; "
+                           "retry shortly", param="id", code="unknown_completion", status=404)
+        if entry is None or entry[1] <= self._clock():
+            return unknown
+        return await self._upstream(entry[0], f"/signature/{completion_id}", None,
+                                    not_found=unknown)
+
+    async def _upstream(self, model: str, path: str, query: dict | None, *,
+                        not_found: Reply | None) -> Reply | Passthrough:
+        failed = error(502, "the upstream failed to answer", type_="server_error",
+                       code="upstream_failed")
+        if self._reads >= ATTESTATION_READS:
+            return error(429, "too many attestation reads in flight; retry later",
+                         type_="rate_limit_error", code="busy", headers={"Retry-After": "1"})
+        # Counted before the first await, so the limit cannot be overrun.
+        self._reads += 1
+        try:
+            resp = await self._drivers[model].attestation_get(path, query)
+        except httpx.HTTPError:
+            return failed
+        finally:
+            self._reads -= 1
+        if resp.status_code == 200:
+            return Passthrough(resp.content)
+        if resp.status_code == 404 and not_found is not None:
+            return not_found
+        return failed
+
     async def join(self) -> None:
         """Wait for every call in flight to finish and charge."""
         while self._calls:
@@ -442,6 +518,8 @@ class _Call:
             if not self._stream:
                 self.completion = last.completion()
                 self.delivered = True
+            elif last.id and self._model.backend_for(SYNC).attestation:
+                self._svc._remember(last.id, name)
         elif failure is not None:
             log.warning("sync upstream failed: %s", failure,
                         extra={"request_id": self._hold.id, "model": name})

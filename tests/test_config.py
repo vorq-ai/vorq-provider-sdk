@@ -997,6 +997,41 @@ def test_stream_is_refused_off_the_chat_preset(tmp_path):
         load_config(write(tmp_path, _with_limits(MINIMAL, "      stream: yes please\n")))
 
 
+# --- backend.attestation -----------------------------------------------------------
+
+
+def test_attestation_loads_on_a_streaming_chat_preset_and_never_reaches_the_body(tmp_path):
+    text = _with_limits(MINIMAL, "      stream: true\n      attestation: true\n")
+    be = load_config(write(tmp_path, text)).models[0].backend
+    assert be.attestation is True and "attestation" not in be.params
+    assert load_config(write(tmp_path, MINIMAL)).models[0].backend.attestation is False
+
+
+@pytest.mark.parametrize("extra, preset", [
+    ("      attestation: true\n", "openai-chat"),                   # no stream
+    ("      attestation: true\n", "openai-embeddings"),
+    ("      stream: true\n      attestation: yes please\n", "openai-chat"),
+])
+def test_attestation_needs_the_streaming_chat_preset(tmp_path, extra, preset):
+    text = _with_limits(MINIMAL, extra).replace("preset: openai-chat", f"preset: {preset}")
+    with pytest.raises(ConfigError, match="attestation"):
+        load_config(write(tmp_path, text))
+
+
+def test_attestation_refuses_a_model_replaced_in_extra_params(tmp_path):
+    text = _with_limits(MINIMAL, "      stream: true\n      attestation: true\n"
+                                 "      extra_params: {model: other}\n")
+    with pytest.raises(ConfigError, match="'extra_params' may not replace it"):
+        load_config(write(tmp_path, text))
+
+
+def test_attestation_is_refused_on_a_raw_mapping(tmp_path):
+    text = RAW.replace("RESULT", '{ text: "$.a", completion_tokens: "$.n" }') \
+        .replace("      response:", "      attestation: true\n      response:")
+    with pytest.raises(ConfigError, match="'attestation' needs 'preset: openai-chat'"):
+        load_config(write(tmp_path, text))
+
+
 # --- provider.state_db ---------------------------------------------------------
 
 

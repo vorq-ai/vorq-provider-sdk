@@ -74,7 +74,7 @@ docker run -d --restart unless-stopped --platform linux/amd64 \
   --env-file .env \
   -p 127.0.0.1:9090:9090 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
-  ghcr.io/vorq-ai/vorq-provider-sdk:0.3.2
+  ghcr.io/vorq-ai/vorq-provider-sdk:0.3.3
 ```
 
 The same run as a Compose file is

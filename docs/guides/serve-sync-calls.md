@@ -54,6 +54,8 @@ The terminator needs to add no header, so a plain TCP proxy that ends TLS works.
 |---|---|
 | `POST /v1/chat/completions` | A chat completion. `stream: true` streams the backend's own server-sent events through unchanged, tool calls and the usage chunk included; otherwise one assembled `chat.completion` object. |
 | `GET /v1/models` | The models with a `sync` entry, in the OpenAI list shape, each with its catalog `model_id` and `pricing: {rate_in, rate_in_cached, rate_out}`. |
+| `GET /v1/attestation/report` | The backend host's attestation report. See [Attestation](#attestation). |
+| `GET /v1/signature/{id}` | The backend host's signature over a completion served here. See [Attestation](#attestation). |
 
 Any origin may call it from a browser. No cookie is read and no credentials are allowed. A
 caller pays with one header:
@@ -90,6 +92,43 @@ Each `402` carries the coordinator's body unchanged, its `accepts` copied into
 | `payment_required` | No `PAYMENT-SIGNATURE` header. | |
 | `invalid_payment` | The coordinator refused the payment. | |
 | `insufficient_funds` | The balance is short of the lock. | `owner`, `available`, `lock`, `topup_url` |
+
+## Attestation
+
+Some hosts run the model in a trusted execution environment and sign every completion: they
+sign `"<sha256 hex of the request body>:<sha256 hex of the response body>"` with a key bound to
+their attestation report. Mark such a backend with `attestation: true` (beside `stream: true`):
+
+```yaml
+    backend:
+      preset: openai-chat
+      stream: true
+      attestation: true
+      base_url: https://backend.example/v1
+      model: org/model
+      api_key: env:BACKEND_API_KEY
+```
+
+A streamed call to that backend is then relayed byte for byte through `data: [DONE]`,
+keep-alive comments included, so the SHA-256 of the bytes a caller received is the signed
+response hash. The completion id is the `id` of the stream's chunks. The endpoint serves:
+
+| Route | Answer |
+|---|---|
+| `GET /v1/attestation/report?model=<model>&nonce=<64 lowercase hex>` | The host's report for that model, bound to `nonce`, its JSON unchanged. |
+| `GET /v1/signature/{id}` | The host's signature over completion `id`, its JSON unchanged. Only ids of streamed calls served here in the last 10 minutes are known. |
+
+`model` is a model's `id` from `GET /v1/models`. Both routes take no payment. The daemon asks
+the host with the backend's own `base_url` and `api_key`, the backend's `model` and
+`signing_algo=ecdsa`, and waits at most 30 seconds.
+
+| Status | `error.code` | When |
+|---|---|---|
+| `400` | `invalid_request` | `model` missing, or `nonce` not 64 lowercase hex characters. |
+| `404` | `no_attestation` | The model has no `sync` entry here, or its backend no `attestation`. |
+| `404` | `unknown_completion` | The id was not served here in the last 10 minutes, or the host has not signed it yet: retry after a moment. |
+| `429` | `busy` | 8 report or signature reads are already in flight. Carries `Retry-After: 1`. |
+| `502` | `upstream_failed` | The host answered another status or could not be reached. |
 
 ## Billing rules
 

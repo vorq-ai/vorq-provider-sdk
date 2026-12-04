@@ -4,6 +4,20 @@ All notable changes to `vorqd` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] — 2026-12-04
+
+### Added
+
+- `attestation: true` on an `openai-chat` backend with `stream: true`: the host signs every
+  completion and serves `/attestation/report` and `/signature/{id}` under `base_url`. A
+  streamed sync call to it is relayed byte for byte through `data: [DONE]`, keep-alive
+  comments included, so the caller's SHA-256 of the body is the signed response hash.
+- Two sync endpoint routes for such backends, the host's JSON passed through unchanged:
+  `GET /v1/attestation/report?model=&nonce=` (`400` `invalid_request`, `404`
+  `no_attestation`) and `GET /v1/signature/{id}` for completions streamed here in the last
+  10 minutes, kept in memory, at most 4096 (`404` `unknown_completion`). At most 8 such
+  reads are in flight at once (`429` `busy`); a host that fails is `502` `upstream_failed`.
+
 ## [0.3.2] — 2026-12-03
 
 A breaking release: it needs a coordinator that serves `POST /evm/poll`.

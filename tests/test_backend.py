@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 
 import httpx
@@ -1253,8 +1254,8 @@ def _sse(*events) -> bytes:
     ).encode()
 
 
-def _stream_driver(handler):
-    be = BackendConfig(preset="openai-chat", stream=True, params={
+def _stream_driver(handler, *, attestation=False):
+    be = BackendConfig(preset="openai-chat", stream=True, attestation=attestation, params={
         "base_url": "http://runtime/v1", "model": "runtime-model", "api_key": "sk-x",
     })
     return BackendDriver.from_config(
@@ -2763,6 +2764,36 @@ async def test_the_sync_stream_passes_tool_call_chunks_through_byte_identical():
     assert stream.usage == {"prompt_tokens": 30, "completion_tokens": 12,
                             "prompt_tokens_details": {"cached_tokens": 8}}
     assert captured["body"]["tools"][0]["function"]["name"] == "get_weather"
+
+
+def _kept_alive_handler(raw):
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              stream=_Pieces(raw))
+    return handler
+
+
+_KEPT_ALIVE = (b": keep-alive\n\n" + _sse(*_TOOL_EVENTS[:2]) + b": ping\r\n\r\n"
+               + _sse(*_TOOL_EVENTS[2:]))
+
+
+async def test_an_attestation_stream_relays_the_upstream_body_byte_for_byte():
+    stream = _stream_driver(_kept_alive_handler(_KEPT_ALIVE), attestation=True).chat_stream(
+        {"messages": [{"role": "user", "content": "hi"}]}, units_out=64, call={"id": "h", "owner": "0x"})
+    events = [e async for e in stream.events()]
+
+    assert hashlib.sha256(b"".join(events)).hexdigest() == hashlib.sha256(_KEPT_ALIVE).hexdigest()
+    # Comments ride ahead of the next data event: every event yielded carries data.
+    assert len(events) == len(_TOOL_EVENTS)
+    assert events[0] == b": keep-alive\n\n" + _sse(_TOOL_EVENTS[0])
+    assert events[2] == b": ping\r\n\r\n" + _sse(_TOOL_EVENTS[2])
+    assert stream.id == "c9" and stream.usage["completion_tokens"] == 12
+
+
+async def test_a_stream_without_attestation_still_drops_comments():
+    stream = _stream_driver(_kept_alive_handler(_KEPT_ALIVE)).chat_stream(
+        {"messages": [{"role": "user", "content": "hi"}]}, units_out=64, call={"id": "h", "owner": "0x"})
+    assert b"".join([e async for e in stream.events()]) == _sse(*_TOOL_EVENTS)
 
 
 async def test_the_sync_stream_forces_the_output_ceiling_and_asks_for_usage():

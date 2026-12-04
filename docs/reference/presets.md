@@ -23,6 +23,7 @@ Every preset also takes the [shared backend keys](./configuration.md#backend-key
 | `extra_params` | none | Object merged into the body last; overrides any key, `model` and `max_tokens` included. |
 | `headers` | none | Extra headers, templated per job (e.g. `{ X-Request-Id: "{job.id}" }`), merged over the preset's own. |
 | `stream` | `false` | Stream the completion with `stream_options.include_usage` and reassemble it. `timeout_s` then bounds the silence between chunks. A stream that ends without a finish reason or usage block, or reports an error mid-stream, is retried. |
+| `attestation` | `false` | With `stream: true` only. The host signs every completion and serves `GET /attestation/report` and `GET /signature/{id}` under `base_url`. The [sync endpoint](../guides/serve-sync-calls.md#attestation) relays its stream byte for byte and serves both to callers. |
 
 **Body.** The job's `messages` are forwarded. If the job has `input` instead, a string becomes
 one user message and a list is used as the messages. Params in the forwarded set are added

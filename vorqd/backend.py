@@ -954,7 +954,7 @@ def expand_preset(be: BackendConfig) -> Mapping:
         )
     return Mapping(
         request={"method": "POST", "url": f"{base}/chat/completions", "headers": headers,
-                 "stream": be.stream},
+                 "stream": be.stream, "attestation": be.attestation},
         response={
             "mode": "sync",
             "result": {
@@ -1709,7 +1709,17 @@ class BackendDriver:
                    **m.params}
             headers = {**headers, **_render_request(m.params["headers"], ctx)}
         timeout = httpx.Timeout(timeout_s, connect=10.0) if timeout_s is not None else None
-        return ChatStream(self, m.request["url"], headers, body, timeout)
+        return ChatStream(self, m.request["url"], headers, body, timeout,
+                          exact=m.request.get("attestation", False))
+
+    async def attestation_get(self, path: str, query: dict | None = None) -> httpx.Response:
+        """``GET {base_url}{path}`` at an ``attestation`` host, with the chat
+        call's auth headers, the upstream model and ``signing_algo=ecdsa``."""
+        m = self.mapping
+        url = str(m.params["base_url"]).rstrip("/") + path
+        params = {**(query or {}), "model": m.params["model"], "signing_algo": "ecdsa"}
+        return await self._client.get(url, params=params, headers=m.request["headers"],
+                                      timeout=ATTESTATION_TIMEOUT_S)
 
     async def _poll(self, poll: dict, submit: dict | None, ctx: dict, *, timeout=None,
                     sla: float | None = None, handle: str | None = None) -> dict:
@@ -1848,6 +1858,9 @@ class BackendDriver:
 #: endpoint's to answer, and the output caps become the forced ceiling.
 _SYNC_CONSUMED = frozenset({"stream", "stream_options", "max_tokens", "max_completion_tokens"})
 
+#: Seconds one read at an ``attestation`` host may take.
+ATTESTATION_TIMEOUT_S = 30.0
+
 #: The end of one SSE event, in any of the three line-ending spellings.
 _EVENT_END = re.compile(rb"\r\n\r\n|\n\n|\r\r")
 _LINE_END = re.compile(rb"\r\n|\r|\n")
@@ -1865,7 +1878,10 @@ class ChatStream:
 
     :meth:`events` yields every SSE data event as the bytes it arrived as —
     tool-call deltas, the usage chunk and ``[DONE]`` included. An event with no
-    data line (a keep-alive comment) is no chunk and is not passed on. While
+    data line (a keep-alive comment) is no chunk and is not passed on — unless
+    ``exact``: then it is yielded ahead of the next data event, so the events
+    together are the upstream body byte for byte through ``[DONE]``, the bytes
+    an ``attestation`` host signs. While
     iterating it keeps ``usage`` (the last usage block seen) and assembles the
     completion a non-streaming caller is answered with (:meth:`completion`).
 
@@ -1876,12 +1892,14 @@ class ChatStream:
     and the caller charges nothing. Nothing from a chunk is ever logged.
     """
 
-    def __init__(self, driver: BackendDriver, url: str, headers: dict, body: dict, timeout) -> None:
+    def __init__(self, driver: BackendDriver, url: str, headers: dict, body: dict, timeout, *,
+                 exact: bool = False) -> None:
         self._driver = driver
         self._url = url
         self._headers = headers
         self._body = body
         self._timeout = timeout
+        self._exact = exact
         self.usage: dict | None = None
         self.finished = False
         self._done = False
@@ -1896,6 +1914,12 @@ class ChatStream:
         """The request sent upstream."""
         return self._body
 
+    @property
+    def id(self) -> str | None:
+        """The completion id the chunks carry; ``None`` unless it is a string."""
+        value = self._head.get("id")
+        return value if isinstance(value, str) and value else None
+
     async def events(self):
         kwargs: dict = {"headers": self._headers, "json": self._body}
         if self._timeout is not None:
@@ -1906,13 +1930,16 @@ class ChatStream:
                 if resp.status_code >= 400:
                     text = (await resp.aread())[:300].decode(errors="replace")
                     self._driver._refuse(resp.status_code, resp.headers.get("Retry-After"), url, text)
-                buf = b""
+                buf = held = b""
                 async for piece in resp.aiter_bytes():
                     buf += piece
                     while (end := _EVENT_END.search(buf)) is not None:
                         event, buf = buf[:end.end()], buf[end.end():]
                         if self._absorb(event):
-                            yield event
+                            yield held + event
+                            held = b""
+                        elif self._exact:
+                            held += event
                         if self._done:
                             return
         except httpx.TransportError as exc:

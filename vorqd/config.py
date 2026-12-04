@@ -115,6 +115,9 @@ class BackendConfig:
     # openai-chat only: stream the completion and reassemble it, so a long
     # generation outlives a gateway that closes a request after a fixed wall.
     stream: bool = False
+    # openai-chat with `stream` only: the host signs every completion and serves
+    # `/attestation/report` and `/signature/{id}` under `base_url`.
+    attestation: bool = False
     # Limits — how many attempts a job gets, how they are spaced, and how much
     # of this backend the daemon may use at once. See `_build_limits`.
     retries: int = 0
@@ -870,8 +873,22 @@ def _build_backend(d, model: str) -> BackendConfig:
             raise ConfigError(
                 f"model {model!r} backend: 'stream' applies to the openai-chat preset only"
             )
+        attestation = d.get("attestation", False)
+        if not isinstance(attestation, bool):
+            raise ConfigError(f"model {model!r} backend: 'attestation' must be true or false")
+        if attestation and not stream:
+            raise ConfigError(
+                f"model {model!r} backend: 'attestation' needs 'preset: openai-chat' "
+                "with 'stream: true'"
+            )
+        extra = d.get("extra_params")
+        if attestation and isinstance(extra, dict) and "model" in extra:
+            raise ConfigError(
+                f"model {model!r} backend: with 'attestation' the report and the signature are "
+                "read for 'model', so 'extra_params' may not replace it"
+            )
         params = {k: v for k, v in d.items()
-                  if k not in ("preset", "stream") and k not in _LIMIT_KEYS}
+                  if k not in ("preset", "stream", "attestation") and k not in _LIMIT_KEYS}
         _validate_param_map(params.get("param_map"), model)
         _validate_param_caps(params.get("param_caps"), model)
         _validate_reference(params.get("reference"), model)
@@ -909,11 +926,16 @@ def _build_backend(d, model: str) -> BackendConfig:
             params=params,
             health=d.get("health"),
             stream=stream,
+            attestation=attestation,
             **limits,
         )
 
     if "stream" in d:
         raise ConfigError(f"model {model!r} backend: 'stream' applies to the openai-chat preset only")
+    if "attestation" in d:
+        raise ConfigError(
+            f"model {model!r} backend: 'attestation' needs 'preset: openai-chat' with 'stream: true'"
+        )
     response = d.get("response")
     _validate_raw_response(response, model)
     # Raw mappings carry no preset params, but `param_caps` applies to them the

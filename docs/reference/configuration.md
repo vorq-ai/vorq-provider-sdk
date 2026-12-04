@@ -165,6 +165,7 @@ message naming the key and model on the first violation. Beyond the types and ra
   `handle`.
 - `max_polls` is a positive integer.
 - `stream` is a boolean and `true` only on `openai-chat`.
+- `attestation` is a boolean and `true` only on `openai-chat` with `stream: true`.
 - A `sync` entry in `slas` needs `preset: openai-chat` with `stream: true` (on its
   `sla_backends` patch when it has one) and `provider.sync`; `provider.sync` needs a `sync`
   entry.
